@@ -148,6 +148,20 @@ def async_describe(hass: HomeAssistant, source: Source) -> dict[str, Any]:
 
 
 @callback
+def async_battery(hass: HomeAssistant, source: Source) -> str | None:
+    """Sensor mit dem Batteriestand des Tasters."""
+    if (device_id := async_device_id(hass, source)) is None:
+        return None
+    for entry in er.async_entries_for_device(er.async_get(hass), device_id):
+        if (
+            entry.domain == "sensor"
+            and (entry.device_class or entry.original_device_class) == "battery"
+        ):
+            return entry.entity_id
+    return None
+
+
+@callback
 def async_key_entities(
     hass: HomeAssistant, source: Source, layout: Layout
 ) -> dict[str, str]:

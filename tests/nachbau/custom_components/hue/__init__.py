@@ -5,6 +5,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 DOMAIN = "hue"
+PLATFORMS = [Platform.EVENT, Platform.SENSOR]
 TYPES = ["initial_press", "repeat", "short_release", "long_press", "long_release"]
 
 
@@ -26,7 +27,7 @@ async def async_setup_entry(hass, entry):
             suggested_area=area,
         )
         ids[device.id] = (slug, count)
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.EVENT])
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     async def press(call):
         """Dienst nur im Nachbau: Taste drücken."""
@@ -54,4 +55,4 @@ def fire(hass, device_id, slug, key, kind):
 
 
 async def async_unload_entry(hass, entry):
-    return await hass.config_entries.async_unload_platforms(entry, [Platform.EVENT])
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

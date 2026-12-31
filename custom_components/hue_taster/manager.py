@@ -55,6 +55,7 @@ from .const import (
 from .devices import (
     Layout,
     Source,
+    async_battery,
     async_describe,
     async_device_id,
     async_entities_layout,
@@ -213,6 +214,7 @@ class TasterManager:
         self.entry = entry
         self.tasters: dict[str, Taster] = {}
         self.z2m = Zigbee2Mqtt(hass, self._async_z2m_changed)
+        self._batteries: dict[str, str | None] = {}
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, DOMAIN)
 
     # --- Start und Ende -----------------------------------------------------
@@ -787,7 +789,12 @@ class TasterManager:
 
     @callback
     def _async_entity_updated(self, event: Event) -> None:
-        """Umbenannten Event-Entitäten folgen."""
+        """Neuen und umbenannten Batteriesensoren und Event-Entitäten folgen."""
+        if (
+            event.data["entity_id"].startswith("sensor.")
+            and self._find_batteries() != self._batteries
+        ):
+            self.async_push_state()
         if "old_entity_id" not in event.data:
             return
         for taster in self.tasters.values():
@@ -797,9 +804,17 @@ class TasterManager:
                 )
 
     @callback
+    def _find_batteries(self) -> dict[str, str | None]:
+        return {
+            taster_id: async_battery(self.hass, taster.source)
+            for taster_id, taster in self.tasters.items()
+        }
+
+    @callback
     def snapshot(self) -> dict[str, Any]:
         """Alles, was die Karte braucht."""
         tasters = []
+        self._batteries = self._find_batteries()
         for taster in self.tasters.values():
             config = taster.config
             info = async_describe(self.hass, taster.source)
@@ -817,6 +832,7 @@ class TasterManager:
                     "mode": config["mode"],
                     "imported": config["imported"],
                     "last": taster.last,
+                    "battery": self._batteries[config["id"]],
                     "keys": [
                         empty_key()
                         | config["keys"].get(number, {})

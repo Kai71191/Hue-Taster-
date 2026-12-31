@@ -175,8 +175,11 @@
   const STEP = 20;
   const TEMPO = [["2.5", "Schnell (2,5 Sekunden)"], ["4", "Normal (4 Sekunden)"], ["8", "Langsam (8 Sekunden)"]];
   const DEFAULT_TEMPO = 2.5;
+  const LOW_BATTERY = 20;
   /** So oft wird beim Dimmen nachgestellt, das Tempo bleibt davon unberührt. */
   const DIM_INTERVAL = "0.3";
+  const HOLD_FN = { brighter: "dim_up", darker: "dim_down" };
+  const PRESSES = ["initial_press", "press_start", "short_release", "single_press"];
   const isDim = (fn) => Boolean(FUNCTIONS[fn]?.direction);
 
   const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -435,6 +438,19 @@
     return [...found];
   };
 
+  /** Batteriestand für die Anzeige, null ohne Batteriesensor. */
+  const batteryInfo = (hass, taster) => {
+    const state = hass.states[taster.battery]?.state;
+    if (state === undefined) return null;
+    const percent = Math.round(parseFloat(state));
+    if (Number.isNaN(percent)) return { icon: "mdi:battery-unknown", text: "unbekannt", low: false };
+    const tens = Math.min(10, Math.max(0, Math.round(percent / 10)));
+    return {
+      icon: tens === 10 ? "mdi:battery" : tens === 0 ? "mdi:battery-outline" : `mdi:battery-${tens}0`,
+      text: `${percent} %`,
+      low: percent <= LOW_BATTERY,
+    };
+  };
   const timeText = (iso) =>
     new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const resultText = (last) =>
@@ -453,8 +469,11 @@
     :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
     .name { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 40px; padding: 0 4px 6px; box-sizing: border-box; }
     .name span { flex: 1; min-width: 0; font-weight: 500; font-size: 14px; line-height: 1.25; overflow-wrap: anywhere; }
-    .name small { display: block; font-weight: 400; font-size: 12px; color: var(--secondary-text-color); }
+    .name small { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; font-weight: 400; font-size: 12px; color: var(--secondary-text-color); }
     .name ha-icon { --mdc-icon-size: 18px; color: var(--secondary-text-color); flex: none; }
+    .name .battery { display: inline-flex; align-items: center; gap: 2px; font-weight: inherit; font-size: inherit; line-height: inherit; white-space: nowrap; }
+    .battery ha-icon { --mdc-icon-size: 15px; margin-left: -2px; color: inherit; }
+    .name .battery.low { color: var(--error-color, #db4437); font-weight: 500; }
     .plate { position: relative; display: grid; gap: 5px; padding: 7px; border-radius: 20px;
       background: color-mix(in srgb, var(--primary-text-color) 9%, var(--card-background-color, #fff));
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text-color) 10%, transparent); }
@@ -498,6 +517,7 @@
         else if (msg.kind === "state") this._render();
       };
       this._timers = new Map();
+      this._levels = new Map();
     }
     connectedCallback() {
       store.listeners.add(this._listener);
@@ -511,6 +531,7 @@
       store.connect(hass);
       const signature = this._signature();
       if (signature !== this._shown) this._render();
+      else this._updateBatteries();
     }
     get visible() {
       const all = store.tasters || [];
@@ -550,18 +571,33 @@
       }
       this.shadowRoot.replaceChildren(...root);
     }
+    /** Nur die Kopfzeile tauschen: der Stand kommt oft mit einem Druck, und die Taste soll weiter blinken. */
+    _updateBatteries() {
+      for (const el of this.shadowRoot.querySelectorAll(".taster")) {
+        const taster = store.get(el.dataset.id);
+        if (taster && this._levels.get(taster.id) !== this._hass.states[taster.battery]?.state)
+          el.querySelector(".name").replaceWith(this._name(taster, this._hass.user?.is_admin));
+      }
+    }
+    _name(taster, admin) {
+      this._levels.set(taster.id, this._hass.states[taster.battery]?.state);
+      const battery = batteryInfo(this._hass, taster);
+      const area = taster.area && !taster.name.includes(taster.area) && taster.area;
+      return h("button.name", {
+          disabled: !admin,
+          "aria-label": [taster.name, battery && `Batterie ${battery.text}`, "Einstellungen"].filter(Boolean).join(", "),
+          onclick: () => openDialog(this, { view: "settings", id: taster.id }),
+        },
+        h("span", {}, taster.name,
+          (area || battery) && h("small", {}, area,
+            battery && h(`span.battery${battery.low ? ".low" : ""}`, { title: "Batterie" }, icon(battery.icon), battery.text))),
+        admin && icon("mdi:cog-outline"));
+    }
     _taster(taster, admin) {
       const { states } = this._hass;
       const offline = taster.keys.length > 0 && taster.keys.every((k) => states[k.entity_id]?.state === "unavailable");
       return h("div.taster", { "data-id": taster.id },
-        h("button.name", {
-            disabled: !admin,
-            "aria-label": `${taster.name}, Einstellungen`,
-            onclick: () => openDialog(this, { view: "settings", id: taster.id }),
-          },
-          h("span", {}, taster.name,
-            taster.area && !taster.name.includes(taster.area) && h("small", {}, taster.area)),
-          admin && icon("mdi:cog-outline")),
+        this._name(taster, admin),
         h("div.plate", {}, taster.keys.map((key) => this._key(taster, key, admin))),
         h("div.last", {}, ...this._last(taster, offline)),
       );
@@ -623,6 +659,8 @@
 
   // ----------------------------------------------------------------- Dialog
 
+  /** Druckart, die zuletzt auf einer Taste gespeichert wurde: dort geht es beim nächsten Öffnen weiter. */
+  const lastKind = new Map();
   const openDialog = (from, params) =>
     fire(from, "show-dialog", {
       dialogTag: DIALOG,
@@ -658,6 +696,10 @@
     .chip { min-height: 40px; padding: 0 14px; border-radius: 20px; box-shadow: inset 0 0 0 1px var(--divider-color); display: inline-flex; align-items: center; gap: 8px; }
     .chip[aria-selected="true"] { background: color-mix(in srgb, var(--primary-color) 16%, transparent); box-shadow: inset 0 0 0 1.5px var(--primary-color); font-weight: 500; }
     .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--primary-color); }
+    .chip span { min-width: 0; text-align: left; line-height: 1.25; }
+    .chip small { display: block; max-width: 230px; font-size: 12px; font-weight: 400; color: var(--secondary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip:has(small:not(:empty)) { padding-block: 6px; }
+    .chip.hit small { color: inherit; }
     .chip.hit { background: var(--warning-color, #ffa600); color: #000; }
     .help { color: var(--secondary-text-color); font-size: 13px; line-height: 1.4; margin: 10px 0 16px; }
     .warn { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border-radius: 12px; font-size: 13px; line-height: 1.4; margin: 0 0 14px;
@@ -670,6 +712,7 @@
     .tile { min-height: 52px; padding: 8px 12px; border-radius: 14px; text-align: left; display: flex; align-items: center; gap: 10px; line-height: 1.25;
       background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
     .tile.wide { grid-column: 1 / -1; background: color-mix(in srgb, var(--primary-color) 13%, transparent); }
+    .tile small { display: block; margin-top: 2px; font-size: 12px; color: var(--secondary-text-color); }
     .tile ha-icon { color: var(--state-icon-color, #44739e); flex: none; }
     .case { border-radius: 16px; padding: 14px; margin-bottom: 12px; box-shadow: inset 0 0 0 1px var(--divider-color); }
     .row { display: flex; align-items: center; gap: 10px; }
@@ -778,6 +821,9 @@
     get _taster() {
       return store.get(this._params.id);
     }
+    get _slot() {
+      return `${this._params.id}/${this._params.key}`;
+    }
     _message(msg) {
       if (msg.kind === "state" || this._params.view !== "key" || msg.id !== this._params.id) return;
       const { key, event, status } = msg.last || msg;
@@ -855,7 +901,8 @@
           this._types.map((kind) => [kind, clone(key.events[kind]?.cases || []).map((c) => this._toUi(c))])),
       };
       this._before = JSON.stringify(this._payload());
-      this._kind = this._types.find((kind) => this._draft.events[kind].length) || this._types[0];
+      const filled = this._types.filter((kind) => this._draft.events[kind].length);
+      this._kind = filled.find((kind) => kind === lastKind.get(this._slot)) || filled[0] || this._types[0];
       this._preset = null;
       this._look = false;
       this._main.replaceChildren(h("p.help", {}, "Wird geladen …"));
@@ -912,7 +959,7 @@
                 "aria-selected": String(kind === this._kind),
                 onclick: () => { this._kind = kind; this._preset = null; this._status = null; this._foot(); this._keyRender(); },
               },
-              filled(kind) && h("i"), kindInfo(kind).name))),
+              filled(kind) && h("i"), h("span", {}, kindInfo(kind).name, h("small"))))),
         h("p.help", {}, kindInfo(this._kind).help),
       ];
       if (this._errors[this._kind]) parts.push(this._warn(`Gespeicherte Belegung läuft nicht: ${this._errors[this._kind]}`, { bad: true }));
@@ -925,7 +972,7 @@
         }));
       }
       if (this._preset) parts.push(this._presetForm());
-      else if (!cases.length) parts.push(this._tiles());
+      else if (!cases.length) parts.push(h("h3", {}, "Noch nicht belegt. Was soll passieren?"), this._tiles());
       else {
         if (this._kind === "repeat") parts.push(this._intervalField());
         cases.forEach((c, i) => parts.push(this._case(c, i, cases)));
@@ -974,6 +1021,27 @@
         id === current || (hold ? !FUNCTIONS[id].sign : !isDim(id)));
       return hold ? [...ids.filter(isDim), ...ids.filter((id) => !isDim(id))] : ids;
     }
+    /** Liegt auf dem Druck schon „Heller“ oder „Dunkler“, geht es beim Halten stufenlos weiter. */
+    _holdTile() {
+      if (this._kind !== "repeat") return null;
+      const { events } = this._draft;
+      const from = this._types.find((kind) => PRESSES.includes(kind) && events[kind].length === 1 && HOLD_FN[events[kind][0].run?.fn]);
+      if (!from) return null;
+      const [press] = events[from];
+      const fn = HOLD_FN[press.run.fn];
+      // Beim Halten soll vorher keine ganze Stufe springen
+      const move = from !== this._shortKind && this._shortKind && !events[this._shortKind].length;
+      const apply = () => {
+        events.repeat = [{ ...clone(press), run: { ...this._newCase(fn).run, entities: [...press.run.entities] } }];
+        if (move) { events[this._shortKind] = [press]; events[from] = []; }
+        this._draft.interval ||= DIM_INTERVAL;
+        this._changed();
+        this._keyRender();
+      };
+      return h("button.tile.wide", { onclick: apply }, icon(FUNCTIONS[fn].icon),
+        h("span", {}, `${FUNCTIONS[fn].text}, solange gehalten`,
+          h("small", {}, `Kurz drücken bleibt „${describeActions(this._hass, buildActions(press.run)).trim()}“`)));
+    }
     _tiles() {
       const start = (fn) => {
         const c = this._newCase(fn);
@@ -986,6 +1054,7 @@
       const used = Object.values(this._draft.events).some((cases) => cases.length);
       const one = !used && this._shortKind && this._types.includes("repeat");
       return h("div.tiles", {},
+        this._holdTile(),
         Object.entries(PRESETS).filter(([id]) => id !== "one" || one).map(([id, p]) =>
           h("button.tile.wide", { onclick: () => { this._preset = { id, lights: [], covers: [] }; this._keyRender(); } }, icon(p.icon), p.text)),
         this._offered().map((id) => h("button.tile", { onclick: () => start(id) }, icon(FUNCTIONS[id].icon), FUNCTIONS[id].text)));
@@ -1172,7 +1241,11 @@
       const chosen = customElements.get("ha-selector") &&
         this._selector({ icon: {} }, this._draft.icon, (v) => { this._draft.icon = v || ""; this._changed(); });
       this._preview = () => {
-        input.placeholder = describeKey(this._hass, { ...this._payload(), label: null }).auto || "Nicht belegt";
+        const payload = this._payload();
+        input.placeholder = describeKey(this._hass, { ...payload, label: null }).auto || "Nicht belegt";
+        for (const chip of this._main.querySelectorAll(".chip"))
+          chip.querySelector("small").textContent = (payload.events[chip.dataset.kind]?.cases || [])
+            .map((c, i) => (i ? "sonst " : "") + describeActions(this._hass, c.actions).trim()).join(", ");
       };
       return h("details", { open: this._look, ontoggle: (ev) => { this._look = ev.target.open; } },
         h("summary", {}, "Beschriftung und Symbol"),
@@ -1224,6 +1297,7 @@
       if (!this._complete(false)) return;
       this._run(async () => {
         await this._call("set_key", { taster: this._params.id, key: this._params.key, ...this._payload() });
+        lastKind.set(this._slot, this._kind);
         this._finish();
       });
     }

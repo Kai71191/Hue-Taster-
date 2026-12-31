@@ -26,7 +26,7 @@ Beim Hinzufügen wählst du die Quelle:
 | Zigbee2MQTT | Taster, die direkt an Zigbee2MQTT angelernt sind |
 | 4 einzelne Entitäten | Taster, bei denen jede Taste eine eigene Event-Entität hat |
 
-Zigbee2MQTT legt für Taster normalerweise keine Entitäten an. Das ist in Ordnung: Die Integration liest die Tastendrücke direkt über MQTT, `experimental_event_entities` muss nicht eingeschaltet sein.
+Zigbee2MQTT legt für die Tasten normalerweise keine Entitäten an. Das ist in Ordnung: Die Integration liest die Tastendrücke direkt über MQTT, `experimental_event_entities` muss nicht eingeschaltet sein.
 
 ### Von Hue zu Zigbee2MQTT umziehen
 
@@ -43,6 +43,8 @@ type: custom:hue-taster-card
 ```
 
 Ohne weitere Angaben zeigt sie alle Taster. Überschrift und Auswahl stellst du im Karteneditor ein.
+
+Unter dem Namen steht der Batteriestand, ab 20 % und darunter rot. Er kommt aus dem Batteriesensor des Geräts in Home Assistant. Hat das Gerät keinen, bleibt die Stelle leer.
 
 ## Farben beim Drücken
 
@@ -65,6 +67,10 @@ Jede Taste kennt die Druckarten der Hue-Integration, auch wenn sie über Zigbee2
 | Langes Drücken | einmal, sobald lang gedrückt ist |
 | Gedrückt halten | immer wieder, solange gehalten wird, auf Wunsch mit eigenem Intervall |
 | Langes Loslassen | beim Loslassen nach langem Halten |
+
+### Eine Taste heller, eine dunkler
+
+Liegt auf der Taste schon „Heller“ oder „Dunkler“, auf **Gedrückt halten** tippen und **Stufenlos heller, solange gehalten** wählen. Kurz drücken ändert dann eine Stufe, halten dimmt durchgehend. Die Druckart nur anzutippen, belegt noch nichts.
 
 ### An/aus und Dimmen auf einer Taste
 

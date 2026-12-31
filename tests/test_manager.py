@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -69,7 +70,7 @@ async def test_meldungen_an_die_karte(haus):
     async_dispatcher_connect(
         haus.hass,
         "hue_taster_message",
-        lambda m: seen.append(m["last"]["status"] if m["kind"] == "press" else m["kind"]),
+        callback(lambda m: seen.append(m["last"]["status"] if m["kind"] == "press" else m["kind"])),
     )
 
     async def press(key, kind):
