@@ -39,6 +39,7 @@ EVENT_TYPES: Final = {
 }
 
 REPEAT: Final = "repeat"
+PRESS_STARTS: Final = ("initial_press", "press_start")
 # Damit beginnt und endet das Gedrückthalten, je nach Hersteller
 HOLD_STARTS: Final = ("long_press", "long_press_start")
 HOLD_ENDS: Final = ("long_release", "long_press_end")

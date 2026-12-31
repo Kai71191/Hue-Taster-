@@ -49,7 +49,7 @@ Ohne weitere Angaben zeigt sie alle Taster. Überschrift und Auswahl stellst du 
 | Farbe | Bedeutung |
 | --- | --- |
 | Grün | Angekommen und ausgeführt |
-| Orange | Angekommen, aber nicht belegt oder keine Bedingung passt |
+| Orange | Angekommen, aber noch nichts ausgeführt: nicht belegt, keine Bedingung passt oder erst das Loslassen löst aus |
 | Rot | Aktion fehlgeschlagen, der Grund steht unter dem Taster |
 
 Bleibt die Taste dunkel, kommt der Druck nicht in Home Assistant an.
@@ -66,9 +66,19 @@ Jede Taste kennt die Druckarten der Hue-Integration, auch wenn sie über Zigbee2
 | Gedrückt halten | immer wieder, solange gehalten wird, auf Wunsch mit eigenem Intervall |
 | Langes Loslassen | beim Loslassen nach langem Halten |
 
+### An/aus und Dimmen auf einer Taste
+
+Auf einer leeren Taste die Vorlage **An/aus und Dimmen auf einer Taste** antippen und die Lampe wählen. Kurz drücken schaltet an und aus, halten dimmt, bei jedem Halten andersherum.
+
+Ist die Taste schon mit „Licht an/aus“ belegt, unter „Gedrückt halten“ **Dimmen im Wechsel** wählen. Liegt „Licht an/aus“ noch auf „Erstes Drücken“, den Hinweis antippen und auf „Kurzes Drücken“ umstellen, sonst schaltet das Licht vor jedem Dimmen um.
+
+Beim Dimmen geht das Licht nie ganz aus. Das Tempo gilt von ganz dunkel bis ganz hell, „Wiederholen alle“ bestimmt nur, wie fein nachgestellt wird. Die Aktion heißt `hue_taster.dim` und steht auch im HA-Editor zur Verfügung.
+
+### Mehrere Fälle
+
 Pro Druckart gibt es einen oder mehrere Fälle. Von oben nach unten läuft der erste, dessen Bedingung passt. Damit gehen Doppelfunktionen wie „Heller, sonst Rollo hoch“, dafür gibt es fertige Vorlagen. Für alles andere öffnen „Eigene Bedingung“ und „Eigene Aktion“ die Editoren von Home Assistant.
 
-Bei „Gedrückt halten“ bestimmt „Wiederholen alle“ den Takt, wie das Intervall beim Auslöser „Taste gedrückt gehalten“ in Home Assistant. Ohne Angabe gilt der Takt des Tasters, etwa eine Sekunde. Zum weichen Dimmen passen 0,3 Sekunden und kleine Schritte.
+Bei „Gedrückt halten“ bestimmt „Wiederholen alle“ den Takt, wie das Intervall beim Auslöser „Taste gedrückt gehalten“ in Home Assistant. Ohne Angabe gilt der Takt des Tasters, etwa eine Sekunde.
 
 **Testen** führt den Entwurf einmal aus, ohne ihn zu speichern.
 

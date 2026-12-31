@@ -1,0 +1,7 @@
+{
+  "services": {
+    "dim": {
+      "service": "mdi:brightness-percent"
+    }
+  }
+}

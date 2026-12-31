@@ -43,6 +43,7 @@ from .const import (
     MODE_QUEUED,
     MODE_RESTART,
     MODE_SINGLE,
+    PRESS_STARTS,
     REPEAT,
     SIGNAL_MESSAGE,
     SOURCE_ENTITIES,
@@ -615,11 +616,24 @@ class TasterManager:
     ) -> None:
         """Druck anzeigen und die Belegung starten."""
         assigned = taster.event_config(key, kind) is not None
+        used = any(
+            taster.event_config(key, other)
+            for other in taster.config["keys"].get(key, {}).get("events", {})
+        )
+        if not assigned and used and kind not in PRESS_STARTS:
+            # Zum Beispiel das Loslassen nach einem Druck, der schon etwas getan
+            # hat. Das soll die Anzeige nicht auf „nicht belegt“ stellen.
+            async_dispatcher_send(
+                self.hass,
+                SIGNAL_MESSAGE,
+                {"kind": "seen", "id": taster.config["id"], "key": key, "event": kind},
+            )
+            return
         taster.last = {
             "key": key,
             "event": kind,
             "time": dt_util.utcnow().isoformat(),
-            "status": "pressed" if assigned else "unassigned",
+            "status": "pressed" if used else "unassigned",
             "message": None,
         }
         self._push_press(taster)

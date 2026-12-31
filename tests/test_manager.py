@@ -67,7 +67,9 @@ async def test_meldungen_an_die_karte(haus):
     )
     seen = []
     async_dispatcher_connect(
-        haus.hass, "hue_taster_message", lambda m: seen.append(m["last"]["status"])
+        haus.hass,
+        "hue_taster_message",
+        lambda m: seen.append(m["last"]["status"] if m["kind"] == "press" else m["kind"]),
     )
 
     async def press(key, kind):
@@ -81,7 +83,16 @@ async def test_meldungen_an_die_karte(haus):
     assert await press(1, "short_release") == ["pressed", "done", "error"]
     assert "gibt.es_nicht" in taster.last["message"]
     assert await press(4, "initial_press") == ["unassigned"]
-    assert await press(1, "repeat") == ["unassigned"]
+    # Was nach einem belegten Druck noch kommt, stellt die Anzeige nicht um
+    await press(1, "initial_press")
+    last = dict(taster.last)
+    assert await press(1, "repeat") == ["seen"]
+    assert await press(1, "long_release") == ["seen"]
+    assert taster.last == last and last["status"] == "done"
+    # Anfang eines Drucks, bei dem erst das Loslassen etwas tut
+    await haus.set_key(taster, "2", {"short_release": [case(step(10))]})
+    assert await press(2, "initial_press") == ["pressed"]
+    assert await press(2, "short_release") == ["pressed", "done"]
     # Fremder Taster meldet nichts
     seen.clear()
     await haus.press("bett_links", 1)

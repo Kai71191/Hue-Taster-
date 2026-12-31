@@ -26,5 +26,30 @@
         }
       }
     }
+  },
+  "services": {
+    "dim": {
+      "name": "Dimmen",
+      "description": "Dimmt Lampen ein Stück weiter. Gedacht für „Gedrückt halten“: Bei jedem neuen Halten wechselt die Richtung, das Licht geht dabei nie ganz aus.",
+      "fields": {
+        "direction": {
+          "name": "Richtung",
+          "description": "Im Wechsel heißt: jedes Mal andersherum."
+        },
+        "duration": {
+          "name": "Dauer",
+          "description": "Sekunden von ganz dunkel bis ganz hell."
+        }
+      }
+    }
+  },
+  "selector": {
+    "direction": {
+      "options": {
+        "auto": "Im Wechsel",
+        "up": "Heller",
+        "down": "Dunkler"
+      }
+    }
   }
 }

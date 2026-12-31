@@ -79,7 +79,7 @@
     receive(msg) {
       this.error = null;
       if (msg.kind === "state") this.tasters = msg.tasters;
-      else {
+      else if (msg.kind === "press") {
         const taster = this.get(msg.id);
         if (taster) taster.last = msg.last;
       }
@@ -143,6 +143,10 @@
     light_off: { text: "Licht aus", icon: "mdi:lightbulb-off", domains: LIGHT, action: "light.turn_off", fields: [] },
     brighter: { text: "Heller", icon: "mdi:brightness-6", domains: LIGHT, action: "light.turn_on", fields: ["step"], sign: 1 },
     darker: { text: "Dunkler", icon: "mdi:brightness-4", domains: LIGHT, action: "light.turn_on", fields: ["step"], sign: -1 },
+    // Nur beim Halten sinnvoll, siehe dimmer.py
+    dim: { text: "Dimmen im Wechsel", icon: "mdi:brightness-percent", domains: LIGHT, action: "hue_taster.dim", fields: ["tempo"], direction: "auto" },
+    dim_up: { text: "Stufenlos heller", icon: "mdi:brightness-7", domains: LIGHT, action: "hue_taster.dim", fields: ["tempo"], direction: "up" },
+    dim_down: { text: "Stufenlos dunkler", icon: "mdi:brightness-5", domains: LIGHT, action: "hue_taster.dim", fields: ["tempo"], direction: "down" },
     cover_open: { text: "Rollo hoch", icon: "mdi:window-shutter-open", domains: COVER, action: "cover.open_cover", fields: [] },
     cover_close: { text: "Rollo runter", icon: "mdi:window-shutter", domains: COVER, action: "cover.close_cover", fields: [] },
     cover_stop: { text: "Rollo stopp", icon: "mdi:stop", domains: COVER, action: "cover.stop_cover", fields: [] },
@@ -153,16 +157,26 @@
     custom: { text: "Eigene Aktion", icon: "mdi:playlist-edit" },
   };
   const PRESETS = {
-    up: { text: "Heller, sonst Rollo hoch", icon: "mdi:swap-vertical", light: "brighter", cover: "cover_open" },
+    one: {
+      text: "An/aus und Dimmen auf einer Taste",
+      icon: "mdi:gesture-tap-hold",
+      help: "Kurz drücken schaltet an und aus. Halten dimmt, bei jedem Halten andersherum.",
+    },
+    up: { text: "Heller, sonst Rollo hoch", icon: "mdi:swap-vertical", light: "brighter", hold: "dim_up", cover: "cover_open" },
     down: {
       text: "Dunkler, sonst Rollo runter",
       icon: "mdi:swap-vertical",
       light: "darker",
+      hold: "dim_down",
       cover: "cover_close",
       help: "Ganz heruntergedimmt geht das Licht aus. Erst der nächste Druck fährt dann das Rollo.",
     },
   };
   const STEP = 20;
+  const TEMPO = [["2.5", "Schnell (2,5 Sekunden)"], ["4", "Normal (4 Sekunden)"], ["8", "Langsam (8 Sekunden)"]];
+  /** So oft wird beim Dimmen nachgestellt, das Tempo bleibt davon unberührt. */
+  const DIM_INTERVAL = "0.3";
+  const isDim = (fn) => Boolean(FUNCTIONS[fn]?.direction);
 
   const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
   const onlyKeys = (object, keys) => Object.keys(object || {}).every((k) => keys.includes(k));
@@ -177,6 +191,7 @@
     if (def.fields.includes("color") && v.kelvin) data.color_temp_kelvin = v.kelvin;
     if (def.fields.includes("step")) data.brightness_step_pct = def.sign * (v.step || STEP);
     if (def.fields.includes("position")) data.position = v.position ?? 50;
+    if (def.direction) Object.assign(data, { direction: def.direction, duration: Number(v.tempo || 4) });
     const extra = Object.keys(data).length ? { data } : {};
     if (fn === "light_toggle" && v.together && entities.length > 1) {
       return [
@@ -221,6 +236,12 @@
       const change = data.brightness_step_pct;
       if (!onlyKeys(data, ["brightness_step_pct"]) || typeof change !== "number" || !change) return null;
       return { fn: change > 0 ? "brighter" : "darker", entities, v: { step: Math.abs(change) } };
+    }
+    if (step.action === "hue_taster.dim") {
+      const { direction = "auto", duration = 4 } = data;
+      const dim = Object.keys(FUNCTIONS).find((k) => FUNCTIONS[k].direction === direction);
+      if (!dim || typeof duration !== "number" || !onlyKeys(data, ["direction", "duration"])) return null;
+      return { fn: dim, entities, v: { tempo: duration } };
     }
     const fn =
       step.action === "switch.toggle"
@@ -316,8 +337,9 @@
       if (fn === "light_toggle" || fn === "switch_toggle") return `${name} an/aus`;
       if (fn === "light_on") return v.brightness ? `${name} ${v.brightness} %` : `${name} an`;
       if (fn === "light_off") return `${name} aus`;
-      if (fn === "brighter") return `${name} heller`;
-      if (fn === "darker") return `${name} dunkler`;
+      if (fn === "brighter" || fn === "dim_up") return `${name} heller`;
+      if (fn === "darker" || fn === "dim_down") return `${name} dunkler`;
+      if (fn === "dim") return `${name} dimmen`;
       if (fn === "cover_position") return `${name} auf ${v.position} %`;
       if (fn === "scene") return `Szene ${name}`;
       if (fn === "script") return name;
@@ -470,7 +492,10 @@
       super();
       this.attachShadow({ mode: "open" });
       this.only = null;
-      this._listener = (msg) => (msg.kind === "press" ? this._press(msg) : this._render());
+      this._listener = (msg) => {
+        if (msg.kind === "press") this._press(msg);
+        else if (msg.kind === "state") this._render();
+      };
       this._timers = new Map();
     }
     connectedCallback() {
@@ -753,9 +778,10 @@
       return store.get(this._params.id);
     }
     _message(msg) {
-      if (msg.kind !== "press" || this._params.view !== "key" || msg.id !== this._params.id) return;
-      if (msg.last.key !== this._params.key || !["pressed", "unassigned"].includes(msg.last.status)) return;
-      const chip = this.shadowRoot.querySelector(`.chip[data-kind="${msg.last.event}"]`);
+      if (msg.kind === "state" || this._params.view !== "key" || msg.id !== this._params.id) return;
+      const { key, event, status } = msg.last || msg;
+      if (key !== this._params.key || (status && !["pressed", "unassigned"].includes(status))) return;
+      const chip = this.shadowRoot.querySelector(`.chip[data-kind="${event}"]`);
       chip?.classList.add("hit");
       setTimeout(() => chip?.classList.remove("hit"), 700);
     }
@@ -803,7 +829,7 @@
     }
     _choice(options, value, onchange, label) {
       const el = h("select", { "aria-label": label, onchange: () => onchange(el.value) },
-        Object.entries(options).map(([id, text]) => h("option", { value: id, selected: id === value }, text)));
+        (Array.isArray(options) ? options : Object.entries(options)).map(([id, text]) => h("option", { value: id, selected: id === value }, text)));
       return el;
     }
     _warn(text, { bad = false, button = null } = {}) {
@@ -930,16 +956,38 @@
       this._changed();
       this._keyRender();
     }
+    /** Kurzer Druck, der beim Halten nicht mitläuft */
+    get _shortKind() {
+      return ["short_release", "single_press"].find((kind) => this._types.includes(kind));
+    }
+    /** Lampen, die auf dieser Taste schon vorkommen */
+    _keyLights() {
+      const run = Object.values(this._draft.events).flat().map((c) => c.run)
+        .find((r) => r?.entities.length && FUNCTIONS[r.fn].domains === LIGHT);
+      return run ? [...run.entities] : [];
+    }
+    /** Beim Halten wird stufenlos gedimmt, sonst je Druck eine Stufe. */
+    _offered(current) {
+      const hold = this._kind === "repeat";
+      const ids = Object.keys(FUNCTIONS).filter((id) =>
+        id === current || (hold ? !FUNCTIONS[id].sign : !isDim(id)));
+      return hold ? [...ids.filter(isDim), ...ids.filter((id) => !isDim(id))] : ids;
+    }
     _tiles() {
       const start = (fn) => {
-        this._draft.events[this._kind] = [this._newCase(fn)];
+        const c = this._newCase(fn);
+        if (c.run && FUNCTIONS[fn].domains === LIGHT) c.run.entities = this._keyLights();
+        this._draft.events[this._kind] = [c];
+        if (isDim(fn)) this._draft.interval ||= DIM_INTERVAL;
         this._changed();
         this._keyRender();
       };
+      const used = Object.values(this._draft.events).some((cases) => cases.length);
+      const one = !used && this._shortKind && this._types.includes("repeat");
       return h("div.tiles", {},
-        Object.entries(PRESETS).map(([id, p]) =>
+        Object.entries(PRESETS).filter(([id]) => id !== "one" || one).map(([id, p]) =>
           h("button.tile.wide", { onclick: () => { this._preset = { id, lights: [], covers: [] }; this._keyRender(); } }, icon(p.icon), p.text)),
-        Object.entries(FUNCTIONS).map(([id, f]) => h("button.tile", { onclick: () => start(id) }, icon(f.icon), f.text)));
+        this._offered().map((id) => h("button.tile", { onclick: () => start(id) }, icon(FUNCTIONS[id].icon), FUNCTIONS[id].text)));
     }
     _newCase(fn, when = { when: "always", entities: [] }) {
       // Beim Halten kommen viele Schritte hintereinander, also kleinere
@@ -953,9 +1001,12 @@
     _presetForm() {
       const preset = PRESETS[this._preset.id];
       const { lights, covers } = this._preset;
+      if (this._preset.id === "one") return this._oneKeyForm(preset);
+      const hold = this._kind === "repeat";
       const apply = () => {
+        if (hold) this._draft.interval ||= DIM_INTERVAL;
         this._draft.events[this._kind] = [
-          { ...this._newCase(preset.light, { when: "on", entities: [...this._preset.lights] }) },
+          { ...this._newCase(hold ? preset.hold : preset.light, { when: "on", entities: [...this._preset.lights] }) },
           this._newCase(preset.cover),
         ];
         const [first, second] = this._draft.events[this._kind];
@@ -971,7 +1022,31 @@
         h("h3", {}, preset.text),
         this._entities(LIGHT, lights, (v) => { this._preset.lights = v; check(); }, "Wenn dieses Licht an ist, wird es gedimmt"),
         this._entities(COVER, covers, (v) => { this._preset.covers = v; check(); }, "Sonst fährt dieses Rollo"),
-        preset.help && h("p.help", {}, preset.help),
+        preset.help && !hold && h("p.help", {}, preset.help),
+        h("div.row", {}, h("span", { style: "flex:1" }),
+          h("button.btn", { onclick: () => { this._preset = null; this._keyRender(); } }, "Zurück"), ok));
+    }
+    /** Eine Taste für alles: kurz schaltet, halten dimmt */
+    _oneKeyForm(preset) {
+      const apply = () => {
+        const { lights } = this._preset;
+        const toggle = this._newCase("light_toggle");
+        const dim = this._newCase("dim");
+        toggle.run.entities = [...lights];
+        dim.run.entities = [...lights];
+        this._draft.events[this._shortKind] = [toggle];
+        this._draft.events.repeat = [dim];
+        this._draft.interval = DIM_INTERVAL;
+        this._kind = this._shortKind;
+        this._preset = null;
+        this._changed();
+        this._keyRender();
+      };
+      const ok = h("button.btn.filled", { onclick: apply, disabled: !this._preset.lights.length }, "Einsetzen");
+      return h("div.case", {},
+        h("h3", {}, preset.text),
+        this._entities(LIGHT, this._preset.lights, (v) => { this._preset.lights = v; ok.disabled = !v.length; }, "Lampe"),
+        h("p.help", {}, preset.help),
         h("div.row", {}, h("span", { style: "flex:1" }),
           h("button.btn", { onclick: () => { this._preset = null; this._keyRender(); } }, "Zurück"), ok));
     }
@@ -982,7 +1057,7 @@
         const lights = last.run && FUNCTIONS[last.run.fn].domains === LIGHT ? last.run.entities : [];
         last.when = { when: "on", entities: [...lights] };
       }
-      cases.push(this._newCase(last.run?.fn === "darker" ? "cover_close" : "cover_open"));
+      cases.push(this._newCase(["darker", "dim_down"].includes(last.run?.fn) ? "cover_close" : "cover_open"));
       this._changed();
       this._keyRender();
     }
@@ -1011,6 +1086,7 @@
           const keep = c.run && FUNCTIONS[c.run.fn].domains === FUNCTIONS[fn].domains;
           const fresh = this._newCase(fn).run;
           c.run = keep ? { fn, entities: c.run.entities, v: { ...fresh.v, ...c.run.v } } : fresh;
+          if (isDim(fn)) this._draft.interval ||= DIM_INTERVAL;
         }
         redraw();
       };
@@ -1023,7 +1099,7 @@
             c.when.when === "on" ? "Mindestens eines davon ist an" : "Alle davon sind aus"),
         !c.when && h("div.editor", {}, this._selector({ condition: {} }, c.conditions, (v) => { c.conditions = list(v); change(); })),
         h("div.row.do", {}, h("b", {}, "Dann"),
-          this._choice(Object.fromEntries(Object.entries(FUNCTIONS).map(([id, f]) => [id, f.text])), c.run ? c.run.fn : "custom", setRun, "Funktion")),
+          this._choice(Object.fromEntries(this._offered(c.run?.fn).map((id) => [id, FUNCTIONS[id].text])), c.run ? c.run.fn : "custom", setRun, "Funktion")),
         c.run ? this._runForm(c.run, change) : h("div.editor", {}, this._selector({ action: {} }, c.actions, (v) => { c.actions = list(v); change(); })),
         blocked && h("div", { style: "margin-top:12px" }, this._warn("Dieser Fall trifft immer zu, die folgenden kommen nie dran.")),
         h("div.tools", {},
@@ -1069,6 +1145,13 @@
           v.step ??= STEP;
           rows.push(h("label.field", {}, h("span", {}, "Je Schritt um"),
             this._selector({ number: { min: 1, max: 100, unit_of_measurement: "%", mode: "slider" } }, v.step, (n) => { if (n) { v.step = n; change(); } })));
+        }
+        if (fields.includes("tempo")) {
+          v.tempo ??= 4;
+          const known = TEMPO.some(([value]) => value === String(v.tempo));
+          const options = known ? TEMPO : [...TEMPO, [String(v.tempo), `${v.tempo.toLocaleString("de-DE")} Sekunden`]];
+          rows.push(h("label.field", { style: "margin-top:12px" }, h("span", {}, "Tempo von ganz dunkel bis ganz hell"),
+            this._choice(options, String(v.tempo), (value) => { v.tempo = Number(value); change(); }, "Tempo")));
         }
         if (fields.includes("position")) {
           v.position ??= 50;

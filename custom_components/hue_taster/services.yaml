@@ -1,0 +1,23 @@
+dim:
+  target:
+    entity:
+      - domain: light
+  fields:
+    direction:
+      default: auto
+      selector:
+        select:
+          translation_key: direction
+          options:
+            - auto
+            - up
+            - down
+    duration:
+      default: 4
+      selector:
+        number:
+          min: 1
+          max: 30
+          step: 0.5
+          unit_of_measurement: s
+          mode: slider

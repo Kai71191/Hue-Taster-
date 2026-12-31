@@ -13,6 +13,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .const import CONF_PANEL, DOMAIN, NAME, PANEL_URL, STORAGE_VERSION
+from .dimmer import async_register_service
 from .manager import TasterConfigEntry, TasterManager
 from .websocket import async_register_commands
 
@@ -33,6 +34,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     )
     frontend.add_extra_js_url(hass, await _async_script_url(hass))
     async_register_commands(hass)
+    async_register_service(hass)
     return True
 
 

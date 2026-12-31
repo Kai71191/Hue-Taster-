@@ -26,5 +26,30 @@
         }
       }
     }
+  },
+  "services": {
+    "dim": {
+      "name": "Dim",
+      "description": "Dims lights a bit further. Meant for \"press and hold\": the direction alternates with every new hold, and the light never turns off completely.",
+      "fields": {
+        "direction": {
+          "name": "Direction",
+          "description": "Alternating means the other way round each time."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Seconds from darkest to brightest."
+        }
+      }
+    }
+  },
+  "selector": {
+    "direction": {
+      "options": {
+        "auto": "Alternating",
+        "up": "Brighter",
+        "down": "Darker"
+      }
+    }
   }
 }

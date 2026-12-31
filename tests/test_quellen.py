@@ -141,8 +141,9 @@ async def test_tasten_und_halten(haus, z2m):
     assert await seen(*hold) == [("2", kind) for kind in expected]
     # Nur Wiederholung belegt: schon das erste Halten dimmt
     await haus.set_key(taster, "2", {"repeat": [case(toggle("bett"))]})
-    assert [k for _, k in await seen(*hold)] == [
-        "initial_press", "repeat", "repeat", "repeat", "long_release"
+    # Das Loslassen ist nicht belegt und lässt die Anzeige in Ruhe
+    assert [r and r[1] for r in await seen(*hold)] == [
+        "initial_press", "repeat", "repeat", "repeat", None
     ]
     # Fremdes und Leeres stört nicht
     assert await seen("recall_0", "", None) == [None, None, None]
