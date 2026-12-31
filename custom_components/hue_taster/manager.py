@@ -23,7 +23,10 @@ from homeassistant.helpers import (
 from homeassistant.helpers.device_registry import EVENT_DEVICE_REGISTRY_UPDATED
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+)
 from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
@@ -31,13 +34,16 @@ from homeassistant.util import dt as dt_util
 
 from . import importer
 from .const import (
+    DEFAULT_INTERVAL,
     DOMAIN,
     EVENT_TRIGGERED,
+    HOLD_STARTS,
     HUE_EVENT,
     MODE_PARALLEL,
     MODE_QUEUED,
     MODE_RESTART,
     MODE_SINGLE,
+    REPEAT,
     SIGNAL_MESSAGE,
     SOURCE_ENTITIES,
     SOURCE_HUE,
@@ -64,6 +70,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # So alt darf ein Zeitstempel sein, damit er als neuer Tastendruck zählt
 FRESH_SECONDS = 5
+# Hue und Zigbee2MQTT melden sich beim Halten etwa jede Sekunde. Bleibt das aus,
+# ging das Loslassen verloren. Andere Taster schweigen, dann gilt die Obergrenze.
+SIGNAL_TIMEOUT = 3
+HOLD_TIMEOUT = 30
 
 type TasterConfigEntry = ConfigEntry[TasterManager]
 
@@ -88,6 +98,21 @@ class Case:
 
 
 @dataclass
+class Hold:
+    """Eine Taste wird gerade gedrückt gehalten."""
+
+    started: float
+    signal: float
+    # Ein Eintrag im Logbuch je Halten, nicht je Wiederholung
+    context: Context = field(default_factory=Context)
+    logged: bool = False
+    seen: set[str] = field(default_factory=set)
+    # Der Fall, mit dem das Halten begonnen hat
+    case: int | None = None
+    unsub: CALLBACK_TYPE | None = None
+
+
+@dataclass
 class Taster:
     """Ein freigegebener Taster."""
 
@@ -98,6 +123,7 @@ class Taster:
     last: dict[str, Any] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     unsub: CALLBACK_TYPE | None = None
+    holds: dict[str, Hold] = field(default_factory=dict)
 
     @property
     def source(self) -> Source:
@@ -109,6 +135,21 @@ class Taster:
         events = self.config["keys"].get(key, {}).get("events", {})
         event = events.get(kind)
         return event if event and event["cases"] else None
+
+    def interval(self, key: str) -> float | None:
+        """Eigener Takt beim Halten; ohne gibt ihn der Taster vor."""
+        if (event := self.event_config(key, REPEAT)) is None:
+            return None
+        if interval := event.get("interval"):
+            return interval
+        timer = self.config["layout"].get(key, {}).get("timer")
+        return DEFAULT_INTERVAL if timer else None
+
+    @callback
+    def end_hold(self, key: str) -> None:
+        """Taste ist losgelassen."""
+        if (hold := self.holds.pop(key, None)) and hold.unsub:
+            hold.unsub()
 
 
 async def _async_build_case(hass: HomeAssistant, name: str, raw: dict[str, Any]) -> Case:
@@ -443,6 +484,8 @@ class TasterManager:
         )
 
     async def _async_clear(self, taster: Taster, key: str | None = None) -> None:
+        for held in [k for k in taster.holds if key is None or k == key]:
+            taster.end_hold(held)
         for slot in [s for s in taster.cases if key is None or s[0] == key]:
             for case in taster.cases.pop(slot):
                 await case.async_unload()
@@ -506,6 +549,71 @@ class TasterManager:
     @callback
     def _async_pressed(self, taster: Taster, key: str, kind: str, event: Any) -> None:
         """Jeder Tastendruck, gleich aus welcher Quelle, landet hier."""
+        if kind != REPEAT and kind not in HOLD_STARTS:
+            taster.end_hold(key)
+            self._async_fire(taster, key, kind, event)
+            return
+
+        now = self.hass.loop.time()
+        hold = taster.holds.get(key)
+        fresh = (
+            hold is None
+            or now - hold.signal > SIGNAL_TIMEOUT
+            # Ein zweiter Anfang ohne Ende dazwischen ist ein neues Halten
+            or (kind != REPEAT and kind in hold.seen)
+        )
+        if hold is None or fresh:
+            taster.end_hold(key)
+            hold = taster.holds[key] = Hold(now, now)
+        hold.signal = now
+        hold.seen.add(kind)
+
+        if taster.interval(key) is None:
+            self._async_fire(taster, key, kind, event, hold)
+            return
+        # Ab hier gibt unser Takt die Wiederholungen vor
+        if fresh:
+            self._async_schedule(taster, key, hold, event)
+        if kind != REPEAT and taster.event_config(key, kind):
+            self._async_fire(taster, key, kind, event, hold)
+        elif fresh:
+            self._async_fire(taster, key, REPEAT, event, hold)
+
+    @callback
+    def _async_schedule(self, taster: Taster, key: str, hold: Hold, event: Any) -> None:
+        """Nächste Wiederholung vormerken."""
+
+        @callback
+        def tick(_now: Any) -> None:
+            hold.unsub = None
+            now = self.hass.loop.time()
+            if REPEAT in hold.seen:
+                over = now - hold.signal > SIGNAL_TIMEOUT
+            else:
+                over = now - hold.started > HOLD_TIMEOUT
+            if over or taster.holds.get(key) is not hold:
+                return
+            self._async_schedule(taster, key, hold, event)
+            # Läuft die vorige Wiederholung noch, würde diese sie abwürgen
+            if not any(
+                case.script and case.script.is_running
+                for case in taster.cases.get((key, REPEAT), [])
+            ):
+                self._async_fire(taster, key, REPEAT, event, hold)
+
+        if (interval := taster.interval(key)) is not None:
+            hold.unsub = async_call_later(self.hass, interval, tick)
+
+    @callback
+    def _async_fire(
+        self,
+        taster: Taster,
+        key: str,
+        kind: str,
+        event: Any,
+        hold: Hold | None = None,
+    ) -> None:
+        """Druck anzeigen und die Belegung starten."""
         assigned = taster.event_config(key, kind) is not None
         taster.last = {
             "key": key,
@@ -517,7 +625,14 @@ class TasterManager:
         self._push_press(taster)
         if assigned:
             self.hass.async_create_task(
-                self._async_press(taster, key, kind, event, taster.last),
+                self._async_press(
+                    taster,
+                    key,
+                    kind,
+                    event,
+                    taster.last,
+                    hold if kind == REPEAT else None,
+                ),
                 f"{DOMAIN} {key} {kind}",
             )
 
@@ -528,6 +643,7 @@ class TasterManager:
         kind: str,
         event: Any,
         press: dict[str, Any],
+        hold: Hold | None,
     ) -> None:
         try:
             cases = await self._async_cases(taster, key, kind)
@@ -535,7 +651,9 @@ class TasterManager:
             _LOGGER.error("%s, Taste %s: %s", self.name(taster), key, err)
             self._report(taster, press, "error", str(err))
             return
-        await self._async_execute(taster, key, kind, cases, press, event)
+        await self._async_execute(
+            taster, key, kind, cases, press, event, hold.context if hold else None, hold
+        )
 
     async def _async_execute(
         self,
@@ -546,6 +664,7 @@ class TasterManager:
         press: dict[str, Any] | None,
         event: Any,
         context: Context | None = None,
+        hold: Hold | None = None,
     ) -> dict[str, Any]:
         """Ersten passenden Fall ausführen und das Ergebnis melden."""
         config = taster.event_config(key, kind) or {}
@@ -562,6 +681,13 @@ class TasterManager:
                 break
         else:
             return self._report(taster, press, "no_match", None)
+        if hold:
+            # Ist das Licht heruntergedimmt und aus, soll beim Weiterhalten nicht
+            # plötzlich das Rollo losfahren. Ein neuer Druck entscheidet neu.
+            if hold.case is None:
+                hold.case = index
+            elif hold.case != index:
+                return self._report(taster, press, "no_match", None)
         if case.script is None:
             return self._report(taster, press, "done", None, index)
 
@@ -573,16 +699,19 @@ class TasterManager:
                 await script.async_stop()
 
         context = context or Context()
-        self.hass.bus.async_fire(
-            EVENT_TRIGGERED,
-            {
-                "name": self.name(taster),
-                "device_id": async_device_id(self.hass, taster.source),
-                "key": key,
-                "type": kind,
-            },
-            context=context,
-        )
+        if hold is None or not hold.logged:
+            self.hass.bus.async_fire(
+                EVENT_TRIGGERED,
+                {
+                    "name": self.name(taster),
+                    "device_id": async_device_id(self.hass, taster.source),
+                    "key": key,
+                    "type": kind,
+                },
+                context=context,
+            )
+        if hold:
+            hold.logged = True
         self._report(taster, press, "done", None, index)
         script = case.script
         taster.running.add(script)
@@ -682,6 +811,7 @@ class TasterManager:
                             "types": config["layout"]
                             .get(number, {})
                             .get("types", []),
+                            "timer": config["layout"].get(number, {}).get("timer", False),
                             "entity_id": entities.get(number),
                             "errors": {
                                 kind: message
@@ -876,6 +1006,8 @@ class TasterManager:
             for case in built:
                 await case.async_unload()
             events[kind] = {"cases": cases}
+            if kind == REPEAT and event.get("interval"):
+                events[kind]["interval"] = event["interval"]
             if trigger_id := old["events"].get(kind, {}).get("trigger_id"):
                 events[kind]["trigger_id"] = trigger_id
         await self._async_clear(taster, key)

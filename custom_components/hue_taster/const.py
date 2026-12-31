@@ -21,15 +21,31 @@ EVENT_TRIGGERED: Final = f"{DOMAIN}_triggered"
 
 STORAGE_VERSION: Final = 1
 
-# Reihenfolge wie beim Drücken, Namen wie in der Hue-Integration
+# In der Reihenfolge des Drückens: die Druckarten von Hue und dazwischen die
+# einheitlichen, die Home Assistant für Event-Entitäten vorsieht
 EVENT_TYPES: Final = {
     "initial_press": "Erstes Drücken",
+    "press_start": "Erstes Drücken",
     "short_release": "Kurzes Drücken",
-    "long_press": "Langes Drücken",
-    "repeat": "Wiederholung",
-    "long_release": "Langes Loslassen",
+    "single_press": "Kurzes Drücken",
+    "press_end": "Loslassen",
     "double_short_release": "Doppeltes Drücken",
+    "multi_press": "Mehrfaches Drücken",
+    "long_press": "Langes Drücken",
+    "long_press_start": "Langes Drücken",
+    "repeat": "Gedrückt halten",
+    "long_release": "Langes Loslassen",
+    "long_press_end": "Langes Loslassen",
 }
+
+REPEAT: Final = "repeat"
+# Damit beginnt und endet das Gedrückthalten, je nach Hersteller
+HOLD_STARTS: Final = ("long_press", "long_press_start")
+HOLD_ENDS: Final = ("long_release", "long_press_end")
+# Sekunden zwischen zwei Wiederholungen, wenn der Taster selbst keine sendet
+DEFAULT_INTERVAL: Final = 0.5
+MIN_INTERVAL: Final = 0.2
+MAX_INTERVAL: Final = 10
 
 MODE_RESTART: Final = "restart"
 MODE_SINGLE: Final = "single"

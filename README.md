@@ -63,17 +63,19 @@ Jede Taste kennt die Druckarten der Hue-Integration, auch wenn sie über Zigbee2
 | Erstes Drücken | sofort, auch am Anfang eines langen Drucks |
 | Kurzes Drücken | beim Loslassen nach kurzem Druck |
 | Langes Drücken | einmal, sobald lang gedrückt ist |
-| Wiederholung | immer wieder, solange gehalten wird |
+| Gedrückt halten | immer wieder, solange gehalten wird, auf Wunsch mit eigenem Intervall |
 | Langes Loslassen | beim Loslassen nach langem Halten |
 
 Pro Druckart gibt es einen oder mehrere Fälle. Von oben nach unten läuft der erste, dessen Bedingung passt. Damit gehen Doppelfunktionen wie „Heller, sonst Rollo hoch“, dafür gibt es fertige Vorlagen. Für alles andere öffnen „Eigene Bedingung“ und „Eigene Aktion“ die Editoren von Home Assistant.
+
+Bei „Gedrückt halten“ bestimmt „Wiederholen alle“ den Takt, wie das Intervall beim Auslöser „Taste gedrückt gehalten“ in Home Assistant. Ohne Angabe gilt der Takt des Tasters, etwa eine Sekunde. Zum weichen Dimmen passen 0,3 Sekunden und kleine Schritte.
 
 **Testen** führt den Entwurf einmal aus, ohne ihn zu speichern.
 
 ## Gut zu wissen
 
 - Ist ein Taster zusätzlich in der Hue App belegt, reagieren beide.
-- Beim Dunklerstellen geht das Licht irgendwann aus. Bei „Dunkler, sonst Rollo runter“ fährt der nächste Druck dann das Rollo.
+- Beim Dunklerstellen geht das Licht irgendwann aus. Bei „Dunkler, sonst Rollo runter“ fährt erst der nächste Druck dann das Rollo: Solange du hältst, bleibt es bei der Funktion, mit der das Halten begonnen hat.
 - Gespeichert wird nur, wenn du etwas änderst, nicht beim Drücken. Ausgeführte Tastendrücke stehen im Logbuch.
 - Der Drehring des Tap Dial wird nicht unterstützt, seine vier Tasten schon.
 - Automationen mit weiteren Auslösern, eigenen Variablen oder Auslösern über die Event-Entität lassen sich nicht übernehmen. Sie bleiben unverändert eingeschaltet.

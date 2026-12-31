@@ -23,7 +23,16 @@ from homeassistant.helpers import (
     entity_registry as er,
 )
 
-from .const import EVENT_TYPES, HUE_DOMAIN, SOURCE_ENTITIES, SOURCE_HUE, SOURCE_Z2M
+from .const import (
+    EVENT_TYPES,
+    HOLD_ENDS,
+    HOLD_STARTS,
+    HUE_DOMAIN,
+    REPEAT,
+    SOURCE_ENTITIES,
+    SOURCE_HUE,
+    SOURCE_Z2M,
+)
 from .zigbee2mqtt import MQTT_DOMAIN
 
 type Source = dict[str, Any]
@@ -87,7 +96,14 @@ def async_entities_layout(hass: HomeAssistant, entities: dict[str, str]) -> Layo
             types = state.attributes.get("event_types")
         if not types and (entry := er.async_get(hass).async_get(entity_id)):
             types = (entry.capabilities or {}).get("event_types")
-        layout[key] = {"types": sort_kinds([str(kind) for kind in types or []])}
+        kinds = [str(kind) for kind in types or []]
+        # Beginn und Ende reichen, die Wiederholung dazwischen zählen wir selbst
+        timer = REPEAT not in kinds and bool(
+            {*HOLD_STARTS} & {*kinds} and {*HOLD_ENDS} & {*kinds}
+        )
+        layout[key] = {"types": sort_kinds([*kinds, REPEAT] if timer else kinds)}
+        if timer:
+            layout[key]["timer"] = True
     return layout
 
 

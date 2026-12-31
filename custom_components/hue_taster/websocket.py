@@ -16,6 +16,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import (
     DOMAIN,
+    MAX_INTERVAL,
+    MIN_INTERVAL,
     MODES,
     SIGNAL_MESSAGE,
     SOURCE_ENTITIES,
@@ -201,7 +203,14 @@ async def ws_update(
         vol.Required("key"): KEY,
         vol.Required("label"): TEXT,
         vol.Required("icon"): TEXT,
-        vol.Required("events"): {KIND: {vol.Required("cases"): CASES}},
+        vol.Required("events"): {
+            KIND: {
+                vol.Required("cases"): CASES,
+                vol.Optional("interval"): vol.All(
+                    vol.Coerce(float), vol.Range(min=MIN_INTERVAL, max=MAX_INTERVAL)
+                ),
+            }
+        },
     },
 )
 async def ws_set_key(

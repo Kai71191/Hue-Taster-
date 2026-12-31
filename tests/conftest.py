@@ -135,6 +135,10 @@ class Haus:
         )
 
 
+def singles(*keys, slug="buro_taster_buro_wand"):
+    return {"kind": "entities", "entities": {str(k): f"event.{slug}_taste_{k}" for k in keys}}
+
+
 @pytest.fixture
 async def haus(hass):
     house = Haus(hass)

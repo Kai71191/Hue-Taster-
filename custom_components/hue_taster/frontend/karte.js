@@ -101,17 +101,24 @@
       short: "",
       help: "Sofort beim Drücken, auch am Anfang eines langen Drucks.",
     },
+    press_start: { name: "Erstes Drücken", short: "", help: "Sofort beim Drücken, auch am Anfang eines langen Drucks." },
     short_release: { name: "Kurzes Drücken", short: "", help: "Beim Loslassen nach einem kurzen Druck." },
+    single_press: { name: "Kurzes Drücken", short: "", help: "Nach einem einzelnen kurzen Druck." },
+    press_end: { name: "Loslassen", short: "Loslassen: ", help: "Bei jedem Loslassen." },
+    double_short_release: { name: "Doppeltes Drücken", short: "Doppelt: ", help: "Nach zweimal kurz drücken." },
+    multi_press: { name: "Mehrfaches Drücken", short: "Mehrfach: ", help: "Nach mehrmaligem schnellem Drücken." },
     long_press: { name: "Langes Drücken", short: "Lang: ", help: "Einmal, sobald die Taste lang gedrückt ist." },
+    long_press_start: { name: "Langes Drücken", short: "Lang: ", help: "Einmal, sobald die Taste lang gedrückt ist." },
     repeat: {
-      name: "Wiederholung",
+      name: "Gedrückt halten",
       short: "Halten: ",
       help: "Immer wieder, solange die Taste gehalten wird. Gut zum Dimmen.",
     },
     long_release: { name: "Langes Loslassen", short: "Loslassen: ", help: "Beim Loslassen nach langem Halten." },
-    double_short_release: { name: "Doppeltes Drücken", short: "Doppelt: ", help: "Nach zweimal kurz drücken." },
+    long_press_end: { name: "Langes Loslassen", short: "Loslassen: ", help: "Beim Loslassen nach langem Halten." },
   };
   const LONG = ["long_press", "repeat", "long_release"];
+  const USUAL = ["initial_press", "short_release", "long_press", "repeat", "long_release"];
   /** Einzelne Entitäten können auch Druckarten anderer Hersteller melden. */
   const kindInfo = (kind) => {
     if (EVENTS[kind]) return EVENTS[kind];
@@ -152,7 +159,7 @@
       icon: "mdi:swap-vertical",
       light: "darker",
       cover: "cover_close",
-      help: "Ganz heruntergedimmt geht das Licht aus. Der nächste Druck fährt dann das Rollo.",
+      help: "Ganz heruntergedimmt geht das Licht aus. Erst der nächste Druck fährt dann das Rollo.",
     },
   };
   const STEP = 20;
@@ -807,14 +814,16 @@
 
     async _keyStart() {
       const key = this._taster.keys.find((k) => k.key === this._params.key);
-      const types = key.types.length ? key.types : Object.keys(EVENTS).slice(0, 5);
+      const types = key.types.length ? key.types : USUAL;
       this._types = sortKinds([...new Set([...types, ...Object.keys(key.events)])]);
       this._errors = key.errors;
+      this._timer = key.timer;
       this._title.textContent = `Taste ${key.key}`;
       this._subtitle.textContent = this._taster.name;
       this._draft = {
         label: key.label || "",
         icon: key.icon || "",
+        interval: key.events.repeat?.interval || "",
         events: Object.fromEntries(
           this._types.map((kind) => [kind, clone(key.events[kind]?.cases || []).map((c) => this._toUi(c))])),
       };
@@ -853,6 +862,7 @@
               conditions: c.when ? buildConditions(c.when) : c.conditions,
               actions: c.run ? buildActions(c.run) : c.actions,
             })),
+            ...(kind === "repeat" && this._draft.interval ? { interval: Number(this._draft.interval) } : {}),
           };
       }
       return { label: this._draft.label.trim() || null, icon: this._draft.icon || null, events };
@@ -890,6 +900,7 @@
       if (this._preset) parts.push(this._presetForm());
       else if (!cases.length) parts.push(this._tiles());
       else {
+        if (this._kind === "repeat") parts.push(this._intervalField());
         cases.forEach((c, i) => parts.push(this._case(c, i, cases)));
         parts.push(h("button.btn.tonal", { onclick: () => this._addCase(cases) }, icon("mdi:plus"), "Sonst-Fall für Doppelfunktion"));
       }
@@ -897,6 +908,20 @@
       this._main.replaceChildren(...parts);
       this._main.scrollTop = top;
       this._preview?.();
+    }
+    /** Wie „Intervall“ beim Auslöser „Taste gedrückt gehalten“ in Home Assistant */
+    _intervalField() {
+      const seconds = [0.3, 0.5, 1, 2, 5];
+      const own = Number(this._draft.interval);
+      if (own && !seconds.includes(own)) seconds.push(own);
+      const options = [
+        ["", this._timer ? "0,5 Sekunden (Standard)" : "Takt des Tasters (etwa 1 Sekunde)"],
+        ...seconds.sort((a, b) => a - b).filter((s) => !(this._timer && s === 0.5))
+          .map((s) => [String(s), `${s.toLocaleString("de-DE")} ${s === 1 ? "Sekunde" : "Sekunden"}`]),
+      ];
+      const el = h("select", { "aria-label": "Intervall", onchange: () => { this._draft.interval = el.value; this._changed(); } },
+        options.map(([value, text]) => h("option", { value, selected: value === String(this._draft.interval) }, text)));
+      return h("label.field", { style: "margin-bottom:14px" }, h("span", {}, "Wiederholen alle"), el);
     }
     _moveToShort() {
       this._draft.events.short_release = this._draft.events.initial_press;
@@ -917,7 +942,9 @@
         Object.entries(FUNCTIONS).map(([id, f]) => h("button.tile", { onclick: () => start(id) }, icon(f.icon), f.text)));
     }
     _newCase(fn, when = { when: "always", entities: [] }) {
-      return { conditions: [], actions: [], when, run: fn === "custom" ? null : { fn, entities: [], v: { together: true } } };
+      // Beim Halten kommen viele Schritte hintereinander, also kleinere
+      const step = FUNCTIONS[fn].fields?.includes("step") && this._kind === "repeat" ? { step: 10 } : {};
+      return { conditions: [], actions: [], when, run: fn === "custom" ? null : { fn, entities: [], v: { together: true, ...step } } };
     }
     _entities(domains, value, onchange, label) {
       return h("label.field", {}, label && h("span", {}, label),
@@ -982,7 +1009,8 @@
           c.run = null;
         } else {
           const keep = c.run && FUNCTIONS[c.run.fn].domains === FUNCTIONS[fn].domains;
-          c.run = { fn, entities: keep ? c.run.entities : [], v: keep ? c.run.v : { together: true } };
+          const fresh = this._newCase(fn).run;
+          c.run = keep ? { fn, entities: c.run.entities, v: { ...fresh.v, ...c.run.v } } : fresh;
         }
         redraw();
       };
@@ -1039,7 +1067,7 @@
         }
         if (fields.includes("step")) {
           v.step ??= STEP;
-          rows.push(h("label.field", {}, h("span", {}, "Je Druck um"),
+          rows.push(h("label.field", {}, h("span", {}, "Je Schritt um"),
             this._selector({ number: { min: 1, max: 100, unit_of_measurement: "%", mode: "slider" } }, v.step, (n) => { if (n) { v.step = n; change(); } })));
         }
         if (fields.includes("position")) {

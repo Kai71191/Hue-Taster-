@@ -8,6 +8,8 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_mqtt_message
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
+from .conftest import singles
+
 IEEE = "0x0017880100000001"
 KINDS = ("press", "press_release", "hold", "hold_release")
 RWL022 = [f"{b}_{k}" for b in ("on", "off", "up", "down") for k in KINDS] + ["recall_0"]
@@ -273,10 +275,6 @@ async def test_automation_mit_zigbee2mqtt_ausloesern(haus, z2m):
 
 
 # --- Einzelne Entitäten ---------------------------------------------------------
-
-
-def singles(*keys, slug="buro_taster_buro_wand"):
-    return {"kind": "entities", "entities": {str(k): f"event.{slug}_taste_{k}" for k in keys}}
 
 
 async def test_einzelne_entitaeten(haus, freezer):
