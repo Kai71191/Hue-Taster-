@@ -174,6 +174,7 @@
   };
   const STEP = 20;
   const TEMPO = [["2.5", "Schnell (2,5 Sekunden)"], ["4", "Normal (4 Sekunden)"], ["8", "Langsam (8 Sekunden)"]];
+  const DEFAULT_TEMPO = 2.5;
   /** So oft wird beim Dimmen nachgestellt, das Tempo bleibt davon unberührt. */
   const DIM_INTERVAL = "0.3";
   const isDim = (fn) => Boolean(FUNCTIONS[fn]?.direction);
@@ -191,7 +192,7 @@
     if (def.fields.includes("color") && v.kelvin) data.color_temp_kelvin = v.kelvin;
     if (def.fields.includes("step")) data.brightness_step_pct = def.sign * (v.step || STEP);
     if (def.fields.includes("position")) data.position = v.position ?? 50;
-    if (def.direction) Object.assign(data, { direction: def.direction, duration: Number(v.tempo || 4) });
+    if (def.direction) Object.assign(data, { direction: def.direction, duration: Number(v.tempo || DEFAULT_TEMPO) });
     const extra = Object.keys(data).length ? { data } : {};
     if (fn === "light_toggle" && v.together && entities.length > 1) {
       return [
@@ -1147,7 +1148,7 @@
             this._selector({ number: { min: 1, max: 100, unit_of_measurement: "%", mode: "slider" } }, v.step, (n) => { if (n) { v.step = n; change(); } })));
         }
         if (fields.includes("tempo")) {
-          v.tempo ??= 4;
+          v.tempo ??= DEFAULT_TEMPO;
           const known = TEMPO.some(([value]) => value === String(v.tempo));
           const options = known ? TEMPO : [...TEMPO, [String(v.tempo), `${v.tempo.toLocaleString("de-DE")} Sekunden`]];
           rows.push(h("label.field", { style: "margin-top:12px" }, h("span", {}, "Tempo von ganz dunkel bis ganz hell"),
