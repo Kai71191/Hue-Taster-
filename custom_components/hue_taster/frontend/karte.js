@@ -1,0 +1,1479 @@
+/* Hue Taster: Karte, Seitenleiste und Bearbeiten-Dialog. Ohne Build-Schritt. */
+(async () => {
+  const CARD = "hue-taster-card";
+  const PANEL = "hue-taster-panel";
+  const BOARD = "hue-taster-board";
+  const DIALOG = "hue-taster-dialog";
+
+  await customElements.whenDefined("home-assistant");
+  if (customElements.get(CARD)) return;
+
+  // ---------------------------------------------------------------- Hilfen
+
+  /** Element bauen: h("div.klasse", {eigenschaft, onclick}, kinder…) */
+  const h = (tag, props = {}, ...children) => {
+    const [name, ...classes] = tag.split(".");
+    const el = document.createElement(name);
+    if (classes.length) el.className = classes.join(" ");
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value === undefined || value === null) continue;
+      if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+      else if (key === "style" || key.includes("-") || key === "role") el.setAttribute(key, value);
+      else el[key] = value;
+    }
+    el.append(...children.flat(3).filter((c) => c !== null && c !== undefined && c !== false));
+    return el;
+  };
+  const icon = (name, cls = "") => {
+    const el = document.createElement("ha-icon");
+    el.setAttribute("icon", name);
+    if (cls) el.className = cls;
+    return el;
+  };
+  const fire = (el, type, detail) =>
+    el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+  const list = (value) => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value]);
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const message = (err) => err?.message || err?.error || String(err);
+
+  /** Editoren von Home Assistant laden, die es sonst erst auf anderen Seiten gibt. */
+  let selectorsLoaded;
+  const loadSelectors = () =>
+    (selectorsLoaded ??= (async () => {
+      if (customElements.get("ha-selector")) return;
+      if (!window.loadCardHelpers) {
+        const resolver = document.createElement("partial-panel-resolver");
+        resolver.hass = { panels: [{ url_path: "tmp", component_name: "lovelace" }] };
+        resolver._updateRoutes();
+        await resolver.routerOptions.routes.tmp.load();
+      }
+      const helpers = await window.loadCardHelpers();
+      const card = await helpers.createCardElement({ type: "entities", entities: [] });
+      await card.constructor.getConfigElement();
+      await customElements.whenDefined("ha-selector");
+    })().catch((err) => {
+      selectorsLoaded = undefined;
+      throw err;
+    }));
+
+  // ------------------------------------------------- Gemeinsame Verbindung
+
+  const store = {
+    tasters: null,
+    error: null,
+    listeners: new Set(),
+    connection: null,
+    connect(hass) {
+      if (this.connection === hass.connection) return;
+      this.connection = hass.connection;
+      const subscribe = () =>
+        hass.connection
+          .subscribeMessage((msg) => this.receive(msg), { type: "hue_taster/subscribe" })
+          .catch((err) => {
+            this.error = message(err);
+            this.emit({ kind: "state" });
+            setTimeout(subscribe, 5000);
+          });
+      subscribe();
+    },
+    receive(msg) {
+      this.error = null;
+      if (msg.kind === "state") this.tasters = msg.tasters;
+      else {
+        const taster = this.get(msg.id);
+        if (taster) taster.last = msg.last;
+      }
+      this.emit(msg);
+    },
+    emit(msg) {
+      for (const listener of [...this.listeners]) listener(msg);
+    },
+    get(id) {
+      return this.tasters?.find((t) => t.id === id);
+    },
+  };
+
+  // ------------------------------------------------------------- Druckarten
+
+  const EVENTS = {
+    initial_press: {
+      name: "Erstes Drücken",
+      short: "",
+      help: "Sofort beim Drücken, auch am Anfang eines langen Drucks.",
+    },
+    short_release: { name: "Kurzes Drücken", short: "", help: "Beim Loslassen nach einem kurzen Druck." },
+    long_press: { name: "Langes Drücken", short: "Lang: ", help: "Einmal, sobald die Taste lang gedrückt ist." },
+    repeat: {
+      name: "Wiederholung",
+      short: "Halten: ",
+      help: "Immer wieder, solange die Taste gehalten wird. Gut zum Dimmen.",
+    },
+    long_release: { name: "Langes Loslassen", short: "Loslassen: ", help: "Beim Loslassen nach langem Halten." },
+    double_short_release: { name: "Doppeltes Drücken", short: "Doppelt: ", help: "Nach zweimal kurz drücken." },
+  };
+  const LONG = ["long_press", "repeat", "long_release"];
+  /** Einzelne Entitäten können auch Druckarten anderer Hersteller melden. */
+  const kindInfo = (kind) => {
+    if (EVENTS[kind]) return EVENTS[kind];
+    const name = kind.replaceAll("_", " ");
+    return { name, short: `${name}: `, help: "" };
+  };
+  const sortKinds = (kinds) => {
+    const known = Object.keys(EVENTS).filter((k) => kinds.includes(k));
+    return [...known, ...kinds.filter((k) => !EVENTS[k]).sort()];
+  };
+
+  const SOURCES = { hue: "Hue Bridge", z2m: "Zigbee2MQTT", entities: "4 einzelne Entitäten" };
+
+  // -------------------------------------------------------------- Funktionen
+
+  const LIGHT = ["light"];
+  const COVER = ["cover"];
+  const SWITCH = ["switch", "input_boolean", "fan", "media_player", "humidifier"];
+  const FUNCTIONS = {
+    light_toggle: { text: "Licht an/aus", icon: "mdi:lightbulb-on-outline", domains: LIGHT, action: "light.toggle", fields: ["together", "brightness", "color"] },
+    light_on: { text: "Licht an", icon: "mdi:lightbulb-on", domains: LIGHT, action: "light.turn_on", fields: ["brightness", "color"] },
+    light_off: { text: "Licht aus", icon: "mdi:lightbulb-off", domains: LIGHT, action: "light.turn_off", fields: [] },
+    brighter: { text: "Heller", icon: "mdi:brightness-6", domains: LIGHT, action: "light.turn_on", fields: ["step"], sign: 1 },
+    darker: { text: "Dunkler", icon: "mdi:brightness-4", domains: LIGHT, action: "light.turn_on", fields: ["step"], sign: -1 },
+    cover_open: { text: "Rollo hoch", icon: "mdi:window-shutter-open", domains: COVER, action: "cover.open_cover", fields: [] },
+    cover_close: { text: "Rollo runter", icon: "mdi:window-shutter", domains: COVER, action: "cover.close_cover", fields: [] },
+    cover_stop: { text: "Rollo stopp", icon: "mdi:stop", domains: COVER, action: "cover.stop_cover", fields: [] },
+    cover_position: { text: "Rollo auf Position", icon: "mdi:window-shutter-settings", domains: COVER, action: "cover.set_cover_position", fields: ["position"] },
+    scene: { text: "Szene", icon: "mdi:palette", domains: ["scene"], action: "scene.turn_on", fields: [] },
+    switch_toggle: { text: "Gerät an/aus", icon: "mdi:power", domains: SWITCH, action: "homeassistant.toggle", fields: [] },
+    script: { text: "Skript starten", icon: "mdi:script-text-play", domains: ["script"], action: "script.turn_on", fields: [] },
+    custom: { text: "Eigene Aktion", icon: "mdi:playlist-edit" },
+  };
+  const PRESETS = {
+    up: { text: "Heller, sonst Rollo hoch", icon: "mdi:swap-vertical", light: "brighter", cover: "cover_open" },
+    down: {
+      text: "Dunkler, sonst Rollo runter",
+      icon: "mdi:swap-vertical",
+      light: "darker",
+      cover: "cover_close",
+      help: "Ganz heruntergedimmt geht das Licht aus. Der nächste Druck fährt dann das Rollo.",
+    },
+  };
+  const STEP = 20;
+
+  const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  const onlyKeys = (object, keys) => Object.keys(object || {}).every((k) => keys.includes(k));
+
+  /** Einfache Funktion → Aktionen für Home Assistant */
+  const buildActions = ({ fn, entities, v }) => {
+    const def = FUNCTIONS[fn];
+    const target = { entity_id: entities };
+    const data = {};
+    if (def.fields.includes("brightness") && v.brightness) data.brightness_pct = v.brightness;
+    if (def.fields.includes("color") && v.rgb) data.rgb_color = v.rgb;
+    if (def.fields.includes("color") && v.kelvin) data.color_temp_kelvin = v.kelvin;
+    if (def.fields.includes("step")) data.brightness_step_pct = def.sign * (v.step || STEP);
+    if (def.fields.includes("position")) data.position = v.position ?? 50;
+    const extra = Object.keys(data).length ? { data } : {};
+    if (fn === "light_toggle" && v.together && entities.length > 1) {
+      return [
+        {
+          if: [{ condition: "state", entity_id: entities, state: "on", match: "any" }],
+          then: [{ action: "light.turn_off", target }],
+          else: [{ action: "light.turn_on", target, ...extra }],
+        },
+      ];
+    }
+    const action =
+      fn === "switch_toggle" && entities.length && entities.every((e) => e.startsWith("switch."))
+        ? "switch.toggle"
+        : def.action;
+    return [{ action, target, ...extra }];
+  };
+
+  /** Aktionen → einfache Funktion, falls sie sich ohne Verlust darstellen lassen */
+  const parseActions = (actions) => {
+    if (actions.length !== 1) return null;
+    const step = actions[0];
+    if (step.if && onlyKeys(step, ["if", "then", "else"]) && step.if.length === 1) {
+      const cond = step.if[0];
+      const off = parseActions(list(step.then));
+      const on = parseActions(list(step.else));
+      if (
+        off?.fn === "light_off" && on?.fn === "light_on" && same(off.entities, on.entities) &&
+        cond.condition === "state" && cond.state === "on" && cond.match === "any" &&
+        onlyKeys(cond, ["condition", "entity_id", "state", "match"]) && same(list(cond.entity_id), on.entities)
+      )
+        return { fn: "light_toggle", entities: on.entities, v: { ...on.v, together: true } };
+      return null;
+    }
+    const target = step.target;
+    if (!step.action || !onlyKeys(step, ["action", "target", "data"]) || !target || !onlyKeys(target, ["entity_id"]))
+      return null;
+    const entities = list(target.entity_id);
+    if (!entities.length || entities.some((e) => !/^[a-z_]+\.\w+$/.test(e))) return null;
+    const data = step.data || {};
+    const v = {};
+    if (step.action === "light.turn_on" && "brightness_step_pct" in data) {
+      const change = data.brightness_step_pct;
+      if (!onlyKeys(data, ["brightness_step_pct"]) || typeof change !== "number" || !change) return null;
+      return { fn: change > 0 ? "brighter" : "darker", entities, v: { step: Math.abs(change) } };
+    }
+    const fn =
+      step.action === "switch.toggle"
+        ? "switch_toggle"
+        : Object.keys(FUNCTIONS).find((k) => FUNCTIONS[k].action === step.action && !FUNCTIONS[k].sign);
+    if (!fn) return null;
+    const { fields } = FUNCTIONS[fn];
+    const allowed = [
+      ...(fields.includes("brightness") ? ["brightness_pct"] : []),
+      ...(fields.includes("color") ? ["rgb_color", "color_temp_kelvin"] : []),
+      ...(fields.includes("position") ? ["position"] : []),
+    ];
+    if (!onlyKeys(data, allowed) || (data.rgb_color && data.color_temp_kelvin)) return null;
+    if (data.brightness_pct !== undefined) {
+      if (typeof data.brightness_pct !== "number" || data.brightness_pct < 1) return null;
+      v.brightness = data.brightness_pct;
+    }
+    if (data.rgb_color) v.rgb = data.rgb_color;
+    if (data.color_temp_kelvin) v.kelvin = data.color_temp_kelvin;
+    if (data.position !== undefined) v.position = data.position;
+    if ([v.kelvin, v.position].some((n) => n !== undefined && typeof n !== "number")) return null;
+    return { fn, entities, v };
+  };
+
+  const buildConditions = ({ when, entities }) =>
+    when === "always"
+      ? []
+      : [
+          {
+            condition: "state",
+            entity_id: entities,
+            state: when,
+            ...(when === "on" && entities.length > 1 ? { match: "any" } : {}),
+          },
+        ];
+
+  const parseConditions = (conditions) => {
+    if (!conditions.length) return { when: "always", entities: [] };
+    const [cond] = conditions;
+    if (
+      conditions.length !== 1 || cond.condition !== "state" || !["on", "off"].includes(cond.state) ||
+      !onlyKeys(cond, ["condition", "entity_id", "state", "match"])
+    )
+      return null;
+    const entities = list(cond.entity_id);
+    const any = cond.match === "any";
+    if (entities.length > 1 && any !== (cond.state === "on")) return null;
+    return { when: cond.state, entities };
+  };
+
+  // --------------------------------------------------------- Beschriftungen
+
+  const PLURAL = { light: "Lampen", cover: "Rollos", switch: "Schalter", scene: "Szenen", script: "Skripte" };
+  const entityName = (hass, id) => hass.states[id]?.attributes.friendly_name || id;
+
+  const targetName = (hass, target = {}) => {
+    const entities = list(target.entity_id);
+    const names = [
+      ...list(target.floor_id).map((id) => hass.floors?.[id]?.name || id),
+      ...list(target.area_id).map((id) => hass.areas?.[id]?.name || id),
+      ...list(target.device_id).map((id) => hass.devices?.[id]?.name_by_user || hass.devices?.[id]?.name || "Gerät"),
+      ...list(target.label_id),
+    ];
+    if (!names.length && entities.length > 1) {
+      const all = entities.map((id) => entityName(hass, id));
+      const joined = all.join(" + ");
+      if (all.length === 2 && joined.length <= 26) return joined;
+      const domains = new Set(entities.map((id) => id.split(".")[0]));
+      return `${entities.length} ${(domains.size === 1 && PLURAL[[...domains][0]]) || "Geräte"}`;
+    }
+    return [...names, ...entities.map((id) => entityName(hass, id))].join(", ");
+  };
+
+  const SERVICE_TEXT = {
+    "cover.open_cover": "hoch",
+    "cover.close_cover": "runter",
+    "cover.stop_cover": "stopp",
+    "cover.toggle": "hoch/runter",
+    "media_player.media_play_pause": "Start/Pause",
+    "media_player.volume_up": "lauter",
+    "media_player.volume_down": "leiser",
+    "media_player.media_next_track": "nächster Titel",
+    "media_player.media_previous_track": "voriger Titel",
+  };
+
+  /** Eine Aktion in wenigen Worten */
+  const describeStep = (hass, step) => {
+    if (step.alias) return step.alias;
+    const simple = parseActions([step]);
+    const name = targetName(hass, step.target || { entity_id: simple?.entities });
+    if (simple) {
+      const { fn, v } = simple;
+      if (fn === "light_toggle" || fn === "switch_toggle") return `${name} an/aus`;
+      if (fn === "light_on") return v.brightness ? `${name} ${v.brightness} %` : `${name} an`;
+      if (fn === "light_off") return `${name} aus`;
+      if (fn === "brighter") return `${name} heller`;
+      if (fn === "darker") return `${name} dunkler`;
+      if (fn === "cover_position") return `${name} auf ${v.position} %`;
+      if (fn === "scene") return `Szene ${name}`;
+      if (fn === "script") return name;
+    }
+    const service = step.action;
+    if (service) {
+      if (SERVICE_TEXT[service]) return `${name} ${SERVICE_TEXT[service]}`.trim();
+      const [domain, action] = service.split(".");
+      if (domain === "script" && !["turn_on", "turn_off", "toggle"].includes(action))
+        return entityName(hass, `script.${action}`);
+      if (["toggle", "turn_on", "turn_off"].includes(action) && name)
+        return `${name} ${{ toggle: "an/aus", turn_on: "an", turn_off: "aus" }[action]}`;
+      const title = hass.localize?.(`component.${domain}.services.${action}.name`) || service;
+      return name ? `${title}: ${name}` : title;
+    }
+    if (step.scene) return `Szene ${entityName(hass, step.scene)}`;
+    if (step.delay !== undefined) return "warten";
+    return "Ablauf";
+  };
+
+  const describeActions = (hass, actions) => {
+    if (!actions.length) return "nichts";
+    const main = actions.find((a) => a.action || a.if || a.choose || a.scene) || actions[0];
+    const text = describeStep(hass, main);
+    return actions.length > 1 ? `${text} +${actions.length - 1}` : text;
+  };
+
+  const describeConditions = (hass, conditions) => {
+    const simple = parseConditions(conditions);
+    if (!simple) return "mit Bedingung";
+    if (simple.when === "always") return "";
+    return `wenn ${targetName(hass, { entity_id: simple.entities })} ${simple.when === "on" ? "an" : "aus"}`;
+  };
+
+  const actionIcon = (actions) => {
+    const simple = parseActions(actions);
+    if (simple) return FUNCTIONS[simple.fn].icon;
+    const domain = actions.find((a) => a.action)?.action.split(".")[0];
+    return (
+      { light: "mdi:lightbulb", cover: "mdi:window-shutter", scene: "mdi:palette", script: "mdi:script-text-play",
+        media_player: "mdi:music", climate: "mdi:thermostat", notify: "mdi:bell" }[domain] || "mdi:play"
+    );
+  };
+
+  const kelvinToRgb = (k) => {
+    const t = k / 100;
+    const clamp = (x) => Math.round(Math.max(0, Math.min(255, x)));
+    return [
+      clamp(t <= 66 ? 255 : 329.7 * (t - 60) ** -0.133),
+      clamp(t <= 66 ? 99.47 * Math.log(t) - 161.1 : 288.1 * (t - 60) ** -0.0755),
+      clamp(t >= 66 ? 255 : t <= 19 ? 0 : 138.5 * Math.log(t - 10) - 305),
+    ];
+  };
+
+  /** Alles, was auf eine Taste gedruckt wird */
+  const describeKey = (hass, key) => {
+    const lines = [];
+    let first = null;
+    for (const kind of sortKinds(Object.keys(key.events))) {
+      const info = kindInfo(kind);
+      const cases = key.events[kind]?.cases || [];
+      cases.forEach((c, i) => {
+        first ??= c;
+        const text = describeActions(hass, c.actions);
+        lines.push(i ? `sonst ${text}` : info.short + text);
+      });
+      if (cases.length === 1) {
+        const when = describeConditions(hass, cases[0].conditions);
+        if (when) lines.push(when);
+      }
+    }
+    const simple = first && parseActions(first.actions);
+    const rgb = simple?.v.rgb || (simple?.v.kelvin && kelvinToRgb(simple.v.kelvin));
+    return {
+      assigned: lines.length > 0,
+      auto: lines[0] || "",
+      main: key.label || lines[0] || "Nicht belegt",
+      sub: key.label ? [] : lines.slice(1),
+      icon: key.icon || (first ? actionIcon(first.actions) : null),
+      rgb,
+    };
+  };
+
+  const usedEntities = (key) => {
+    const found = new Set();
+    const walk = (value, name) => {
+      if (Array.isArray(value)) value.forEach((item) => walk(item, name));
+      else if (value && typeof value === "object") Object.entries(value).forEach(([k, item]) => walk(item, k));
+      else if (name === "entity_id" && typeof value === "string" && /^[a-z_]+\.\w+$/.test(value)) found.add(value);
+    };
+    walk(Object.values(key.events), "");
+    return [...found];
+  };
+
+  const timeText = (iso) =>
+    new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const resultText = (last) =>
+    ({ unassigned: "nicht belegt", no_match: "keine Bedingung passt", busy: "läuft noch", error: last.message })[
+      last.status
+    ] || "";
+
+  // ------------------------------------------------------------ Taster-Bild
+
+  const BOARD_CSS = `
+    :host { display: block; --hit: var(--warning-color, #ffa600); }
+    .grid { display: grid; gap: 20px 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--taster-min, 156px)), 1fr)); }
+    .taster { min-width: 0; max-width: 300px; width: 100%; display: flex; flex-direction: column; }
+    button { font: inherit; color: inherit; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button:disabled { cursor: default; }
+    :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+    .name { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 40px; padding: 0 4px 6px; box-sizing: border-box; }
+    .name span { flex: 1; min-width: 0; font-weight: 500; font-size: 14px; line-height: 1.25; overflow-wrap: anywhere; }
+    .name small { display: block; font-weight: 400; font-size: 12px; color: var(--secondary-text-color); }
+    .name ha-icon { --mdc-icon-size: 18px; color: var(--secondary-text-color); flex: none; }
+    .plate { position: relative; display: grid; gap: 5px; padding: 7px; border-radius: 20px;
+      background: color-mix(in srgb, var(--primary-text-color) 9%, var(--card-background-color, #fff));
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text-color) 10%, transparent); }
+    .key { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: center; gap: 9px;
+      min-height: 66px; width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 14px; overflow: hidden;
+      background: var(--card-background-color, #fff); color: var(--primary-text-color);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, .16); transition: transform .08s; }
+    .key:not(:disabled):active { transform: scale(.985); }
+    .key::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--hit); opacity: 0;
+      box-shadow: inset 0 0 0 3px var(--hit); transition: opacity .9s ease-in; pointer-events: none; }
+    .key.hit::before { opacity: .5; transition-duration: .04s; }
+    .key.done { --hit: var(--success-color, #43a047); }
+    .key.error { --hit: var(--error-color, #db4437); }
+    .key > * { position: relative; }
+    .sym { width: 24px; height: 24px; color: var(--state-icon-color, #44739e); }
+    .sym ha-icon { --mdc-icon-size: 24px; display: block; }
+    .sym i { position: absolute; right: -4px; bottom: -4px; width: 9px; height: 9px; border-radius: 50%;
+      box-shadow: 0 0 0 2px var(--card-background-color, #fff), 0 0 0 2.5px var(--divider-color); }
+    .text { min-width: 0; font-size: 13px; line-height: 1.25; }
+    .main { padding-right: 9px; font-weight: 500; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word; hyphens: auto; hyphenate-limit-chars: 11 5 4; }
+    .sub { color: var(--secondary-text-color); font-size: 12px; margin-top: 2px; overflow-wrap: break-word; hyphens: auto; hyphenate-limit-chars: 11 5 4; }
+    .empty .main { font-weight: 400; color: var(--secondary-text-color); }
+    .empty .sym { color: var(--secondary-text-color); }
+    .key > .num { position: absolute; top: 5px; right: 9px; font-size: 11px; line-height: 1.3; color: var(--secondary-text-color); }
+    .num ha-icon { --mdc-icon-size: 16px; color: var(--error-color, #db4437); display: block; }
+    .last { min-height: 32px; margin: 6px 4px 0; font-size: 12px; line-height: 1.3; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+    .bad { color: var(--error-color, #db4437); }
+    .note { padding: 24px 8px; text-align: center; color: var(--secondary-text-color); line-height: 1.45; }
+    .note p { margin: 0 auto 16px; max-width: 34em; }
+    .primary { display: inline-block; padding: 11px 20px; border-radius: 22px; background: var(--primary-color); color: var(--text-primary-color, #fff); font-weight: 500; }
+    @media (prefers-reduced-motion: reduce) { .key, .key::before { transition: none; } }
+  `;
+
+  class Board extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+      this.only = null;
+      this._listener = (msg) => (msg.kind === "press" ? this._press(msg) : this._render());
+      this._timers = new Map();
+    }
+    connectedCallback() {
+      store.listeners.add(this._listener);
+      this._render();
+    }
+    disconnectedCallback() {
+      store.listeners.delete(this._listener);
+    }
+    set hass(hass) {
+      this._hass = hass;
+      store.connect(hass);
+      const signature = this._signature();
+      if (signature !== this._shown) this._render();
+    }
+    get visible() {
+      const all = store.tasters || [];
+      return this.only?.length ? this.only.map((id) => all.find((t) => t.id === id)).filter(Boolean) : all;
+    }
+    /** Nur neu zeichnen, wenn sich etwas Sichtbares geändert hat. */
+    _signature() {
+      const { states } = this._hass;
+      return JSON.stringify([
+        this._hass.user?.is_admin,
+        this.visible.map((t) =>
+          t.keys.map((k) => [
+            states[k.entity_id]?.state === "unavailable",
+            usedEntities(k).map((id) => states[id]?.attributes.friendly_name ?? null),
+          ]),
+        ),
+      ]);
+    }
+    _render() {
+      if (!this._hass || !this.isConnected) return;
+      this._shown = this._signature();
+      const admin = this._hass.user?.is_admin;
+      const root = [h("style", { textContent: BOARD_CSS })];
+      if (!store.tasters) {
+        root.push(h("div.note", {}, store.error ? `Keine Verbindung: ${store.error}` : "Wird geladen …"));
+      } else if (!this.visible.length) {
+        root.push(
+          h("div.note", {},
+            h("p", {}, admin
+              ? "Noch kein Taster freigegeben. Taster an der Hue Bridge und in Zigbee2MQTT werden samt Automationen automatisch gefunden."
+              : "Noch kein Taster freigegeben."),
+            admin && h("button.primary", { onclick: () => openDialog(this, { view: "add" }) }, "Taster hinzufügen"),
+          ),
+        );
+      } else {
+        root.push(h("div.grid", {}, this.visible.map((t) => this._taster(t, admin))));
+      }
+      this.shadowRoot.replaceChildren(...root);
+    }
+    _taster(taster, admin) {
+      const { states } = this._hass;
+      const offline = taster.keys.length > 0 && taster.keys.every((k) => states[k.entity_id]?.state === "unavailable");
+      return h("div.taster", { "data-id": taster.id },
+        h("button.name", {
+            disabled: !admin,
+            "aria-label": `${taster.name}, Einstellungen`,
+            onclick: () => openDialog(this, { view: "settings", id: taster.id }),
+          },
+          h("span", {}, taster.name,
+            taster.area && !taster.name.includes(taster.area) && h("small", {}, taster.area)),
+          admin && icon("mdi:cog-outline")),
+        h("div.plate", {}, taster.keys.map((key) => this._key(taster, key, admin))),
+        h("div.last", {}, ...this._last(taster, offline)),
+      );
+    }
+    _key(taster, key, admin) {
+      const info = describeKey(this._hass, key);
+      const missing = usedEntities(key).filter((id) => !this._hass.states[id]);
+      const problem = Object.values(key.errors)[0] || (missing.length && `Nicht gefunden: ${missing.join(", ")}`);
+      return h(`button.key${info.assigned ? "" : ".empty"}`, {
+          "data-key": key.key,
+          disabled: !admin,
+          title: problem || undefined,
+          "aria-label": [`Taste ${key.key}`, info.main, ...info.sub, problem].filter(Boolean).join(", "),
+          onclick: () => openDialog(this, { view: "key", id: taster.id, key: key.key }),
+        },
+        h("span.sym", {},
+          info.icon ? icon(info.icon) : admin && icon("mdi:plus"),
+          info.rgb && h("i", { style: `background: rgb(${info.rgb.join(",")})` })),
+        h("span.text", { lang: "de" },
+          h("div.main", {}, info.main),
+          info.sub.slice(0, 3).map((line) => h("div.sub", {}, line)),
+          info.sub.length > 3 && h("div.sub", {}, `+${info.sub.length - 3} weitere`)),
+        h("span.num", {}, problem ? icon("mdi:alert-circle") : key.key),
+      );
+    }
+    _last(taster, offline) {
+      if (taster.missing) return [h("span.bad", {}, "Gerät nicht mehr da. Unter dem Zahnrad auf „Austauschen“ tippen.")];
+      if (offline) return [h("span.bad", {}, "Nicht erreichbar")];
+      const { last } = taster;
+      if (!last) return [];
+      // Bei Doppelfunktionen steht hier, welcher Fall gelaufen ist
+      const ran = last.status === "done" && taster.keys.find((k) => k.key === last.key)?.events[last.event]?.cases[last.case];
+      const result = ran ? describeActions(this._hass, ran.actions) : resultText(last);
+      return [
+        `${timeText(last.time)} Taste ${last.key}, ${kindInfo(last.event).name}`,
+        ...(result ? [h("br"), h(last.status === "error" ? "span.bad" : "span", {}, result)] : []),
+      ];
+    }
+    _press({ id, last }) {
+      const el = this.shadowRoot.querySelector(`.taster[data-id="${id}"]`);
+      const taster = store.get(id);
+      if (!el || !taster) return;
+      el.querySelector(".last").replaceChildren(...this._last(taster, false));
+      const key = el.querySelector(`.key[data-key="${last.key}"]`);
+      if (!key) return;
+      if (last.status === "pressed" || last.status === "unassigned") {
+        // Bei schnellem Tippen jeden Druck einzeln aufblitzen lassen
+        key.classList.remove("hit", "done", "error");
+        void key.offsetWidth;
+      }
+      key.classList.toggle("done", last.status === "done");
+      key.classList.toggle("error", last.status === "error");
+      key.classList.add("hit");
+      clearTimeout(this._timers.get(key));
+      this._timers.set(key, setTimeout(() => key.classList.remove("hit"), last.status === "error" ? 2500 : 700));
+    }
+  }
+  customElements.define(BOARD, Board);
+
+  // ----------------------------------------------------------------- Dialog
+
+  const openDialog = (from, params) =>
+    fire(from, "show-dialog", {
+      dialogTag: DIALOG,
+      dialogImport: () => customElements.whenDefined(DIALOG),
+      dialogParams: params,
+    });
+
+  const DIALOG_CSS = `
+    :host { color: var(--primary-text-color); font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+    dialog { width: min(560px, 100vw); max-width: none; max-height: min(860px, 92dvh); padding: 0; border: 0; border-radius: 24px; overflow: hidden;
+      background: var(--ha-dialog-surface-background, var(--card-background-color, #fff)); color: inherit; }
+    dialog[open] { display: flex; flex-direction: column; }
+    dialog::backdrop { background: rgba(0, 0, 0, .45); }
+    @media (max-width: 600px) { dialog { width: 100vw; height: 100dvh; max-height: none; margin: 0; border-radius: 0; box-sizing: border-box;
+      padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); } }
+    header { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 20px; border-bottom: 1px solid var(--divider-color); }
+    header div { flex: 1; min-width: 0; }
+    h1 { font-size: 19px; font-weight: 500; margin: 0; line-height: 1.3; }
+    header small { color: var(--secondary-text-color); font-size: 13px; }
+    main { flex: 1; overflow-y: auto; padding: 16px 20px 24px; overscroll-behavior: contain; }
+    footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider-color); flex-wrap: wrap; }
+    footer .grow { flex: 1; }
+    button { font: inherit; font-size: 14px; color: inherit; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+    button:disabled { opacity: .45; cursor: default; }
+    .round { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--secondary-text-color); flex: none; }
+    .btn { min-height: 44px; padding: 0 18px; border-radius: 22px; font-weight: 500; color: var(--primary-color); display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+    .btn.filled { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+    .btn.tonal { background: color-mix(in srgb, var(--primary-color) 14%, transparent); }
+    .btn.danger { color: var(--error-color, #db4437); }
+    .btn ha-icon { --mdc-icon-size: 20px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip { min-height: 40px; padding: 0 14px; border-radius: 20px; box-shadow: inset 0 0 0 1px var(--divider-color); display: inline-flex; align-items: center; gap: 8px; }
+    .chip[aria-selected="true"] { background: color-mix(in srgb, var(--primary-color) 16%, transparent); box-shadow: inset 0 0 0 1.5px var(--primary-color); font-weight: 500; }
+    .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--primary-color); }
+    .chip.hit { background: var(--warning-color, #ffa600); color: #000; }
+    .help { color: var(--secondary-text-color); font-size: 13px; line-height: 1.4; margin: 10px 0 16px; }
+    .warn { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border-radius: 12px; font-size: 13px; line-height: 1.4; margin: 0 0 14px;
+      background: color-mix(in srgb, var(--warning-color, #ffa600) 18%, transparent); }
+    .warn.bad { background: color-mix(in srgb, var(--error-color, #db4437) 16%, transparent); }
+    .warn ha-icon { --mdc-icon-size: 20px; flex: none; }
+    .warn div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .warn .btn { display: flex; min-height: 40px; padding: 0; margin: 4px 0 -6px; text-align: left; }
+    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .tile { min-height: 52px; padding: 8px 12px; border-radius: 14px; text-align: left; display: flex; align-items: center; gap: 10px; line-height: 1.25;
+      background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+    .tile.wide { grid-column: 1 / -1; background: color-mix(in srgb, var(--primary-color) 13%, transparent); }
+    .tile ha-icon { color: var(--state-icon-color, #44739e); flex: none; }
+    .case { border-radius: 16px; padding: 14px; margin-bottom: 12px; box-shadow: inset 0 0 0 1px var(--divider-color); }
+    .row { display: flex; align-items: center; gap: 10px; }
+    .row > b { width: 46px; flex: none; font-weight: 500; font-size: 14px; }
+    .row + .field, .field + .row, .row + .row { margin-top: 10px; }
+    .do { margin-top: 16px; }
+    select, input[type="text"] { font: inherit; font-size: 16px; color: inherit; min-height: 46px; width: 100%; min-width: 0; box-sizing: border-box; padding: 0 12px; border-radius: 12px;
+      border: 1px solid var(--divider-color); background: var(--card-background-color, #fff); }
+    .field { display: block; margin-bottom: 4px; }
+    .field + .field { margin-top: 14px; }
+    .field > span { display: block; font-size: 13px; color: var(--secondary-text-color); margin-bottom: 6px; }
+    ha-selector { display: block; }
+    .editor { margin-top: 12px; }
+    label.check { display: flex; align-items: flex-start; gap: 12px; padding: 9px 0; font-size: 14px; line-height: 1.35; cursor: pointer; }
+    label.check input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--primary-color); }
+    label.check small { display: block; color: var(--secondary-text-color); font-size: 13px; margin-top: 2px; }
+    .tools { display: flex; justify-content: flex-end; margin: 6px -8px -8px 0; }
+    details { margin-top: 20px; border-top: 1px solid var(--divider-color); }
+    summary { padding: 14px 0; cursor: pointer; font-weight: 500; font-size: 14px; }
+    details .field { margin-bottom: 14px; }
+    section { padding: 4px 0 18px; }
+    section + section { border-top: 1px solid var(--divider-color); padding-top: 16px; }
+    h3 { font-size: 15px; font-weight: 500; margin: 0 0 10px; }
+    .device { padding: 6px 0; border-bottom: 1px solid var(--divider-color); }
+    .device .check + .check { padding: 0 0 9px 32px; }
+    .device .info { margin: 0 0 9px 32px; font-size: 13px; line-height: 1.35; color: var(--secondary-text-color); }
+    .status { font-size: 13px; line-height: 1.35; flex: 1 1 100%; overflow-wrap: anywhere; }
+    .bad-text { color: var(--error-color, #db4437); }
+    .good-text { color: var(--success-color, #43a047); }
+  `;
+
+  const MODES = {
+    restart: "Neuer Druck bricht laufende Aktion ab",
+    single: "Neuer Druck wird ignoriert, solange etwas läuft",
+    queued: "Nacheinander ausführen",
+    parallel: "Gleichzeitig ausführen",
+  };
+
+  class TasterDialog extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+      this._listener = (msg) => this._message(msg);
+    }
+    set hass(hass) {
+      this._hass = hass;
+      for (const el of this.shadowRoot.querySelectorAll("ha-selector")) el.hass = hass;
+    }
+    get hass() {
+      return this._hass;
+    }
+
+    // --- Öffnen und Schließen (Home Assistant kümmert sich um die Zurück-Taste)
+
+    showDialog(params) {
+      this._params = params;
+      this._status = null;
+      this._asking = false;
+      this._draft = null;
+      this._before = null;
+      this._title = h("h1");
+      this._subtitle = h("small");
+      this._main = h("main");
+      this._footer = h("footer");
+      this._dialog = h("dialog", {
+          "aria-label": "Hue Taster",
+          oncancel: (ev) => {
+            // Nur der eigene Abbruch, nicht der eines HA-Dialogs darüber
+            if (ev.target !== this._dialog) return;
+            ev.preventDefault();
+            this.closeDialog();
+          },
+        },
+        h("header", {},
+          h("div", {}, this._title, this._subtitle),
+          h("button.round", { "aria-label": "Schließen", onclick: () => this.closeDialog() }, icon("mdi:close"))),
+        this._main,
+        this._footer,
+      );
+      this.shadowRoot.replaceChildren(h("style", { textContent: DIALOG_CSS }), this._dialog);
+      store.listeners.add(this._listener);
+      requestAnimationFrame(() => this._dialog.isConnected && !this._dialog.open && this._dialog.showModal());
+      this[`_${params.view}Start`]();
+    }
+    closeDialog() {
+      if (!this._dialog) return true;
+      if (this._dirty() && !this._asking) {
+        this._asking = true;
+        this._foot();
+        return false;
+      }
+      this._finish();
+      return true;
+    }
+    _finish() {
+      if (!this._dialog) return;
+      store.listeners.delete(this._listener);
+      this._dialog.close();
+      this._dialog = null;
+      this.shadowRoot.replaceChildren();
+      fire(this, "dialog-closed", { dialog: DIALOG });
+    }
+    _dirty() {
+      return this._draft !== null && JSON.stringify(this._payload()) !== this._before;
+    }
+    get _taster() {
+      return store.get(this._params.id);
+    }
+    _message(msg) {
+      if (msg.kind !== "press" || this._params.view !== "key" || msg.id !== this._params.id) return;
+      if (msg.last.key !== this._params.key || !["pressed", "unassigned"].includes(msg.last.status)) return;
+      const chip = this.shadowRoot.querySelector(`.chip[data-kind="${msg.last.event}"]`);
+      chip?.classList.add("hit");
+      setTimeout(() => chip?.classList.remove("hit"), 700);
+    }
+    async _call(type, data = {}) {
+      return this._hass.callWS({ type: `hue_taster/${type}`, ...data });
+    }
+    /** Befehl ausführen, Knöpfe sperren, Fehler unten anzeigen. */
+    async _run(task) {
+      if (this._busy) return;
+      this._busy = true;
+      this._status = null;
+      this._foot();
+      try {
+        await task();
+      } catch (err) {
+        this._status = { bad: true, text: message(err) };
+      } finally {
+        this._busy = false;
+        if (this._dialog) this._foot();
+      }
+    }
+    _foot() {
+      const status = this._status &&
+        h("div.status", { role: "status" }, h(this._status.bad ? "span.bad-text" : "span.good-text", {}, this._status.text));
+      const buttons = this._asking
+        ? [
+            h("div.status", { role: "status" }, "Änderungen verwerfen?"),
+            h("span.grow"),
+            h("button.btn", { onclick: () => { this._asking = false; this._foot(); } }, "Weiter bearbeiten"),
+            h("button.btn.danger", { onclick: () => this._finish() }, "Verwerfen"),
+          ]
+        : [status, ...this[`_${this._params.view}Buttons`]()];
+      this._footer.replaceChildren(...buttons.filter(Boolean));
+      this._footer.hidden = !this._footer.childNodes.length;
+    }
+    _selector(selector, value, onchange, props = {}) {
+      const el = document.createElement("ha-selector");
+      Object.assign(el, { hass: this._hass, selector, value, required: false, narrow: true, ...props });
+      el.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        el.value = ev.detail.value;
+        onchange(ev.detail.value);
+      });
+      return el;
+    }
+    _choice(options, value, onchange, label) {
+      const el = h("select", { "aria-label": label, onchange: () => onchange(el.value) },
+        Object.entries(options).map(([id, text]) => h("option", { value: id, selected: id === value }, text)));
+      return el;
+    }
+    _warn(text, { bad = false, button = null } = {}) {
+      return h(`div.warn${bad ? ".bad" : ""}`, {}, icon("mdi:alert-outline"), h("div", {}, text, button));
+    }
+
+    // --- Taste belegen ----------------------------------------------------
+
+    async _keyStart() {
+      const key = this._taster.keys.find((k) => k.key === this._params.key);
+      const types = key.types.length ? key.types : Object.keys(EVENTS).slice(0, 5);
+      this._types = sortKinds([...new Set([...types, ...Object.keys(key.events)])]);
+      this._errors = key.errors;
+      this._title.textContent = `Taste ${key.key}`;
+      this._subtitle.textContent = this._taster.name;
+      this._draft = {
+        label: key.label || "",
+        icon: key.icon || "",
+        events: Object.fromEntries(
+          this._types.map((kind) => [kind, clone(key.events[kind]?.cases || []).map((c) => this._toUi(c))])),
+      };
+      this._before = JSON.stringify(this._payload());
+      this._kind = this._types.find((kind) => this._draft.events[kind].length) || this._types[0];
+      this._preset = null;
+      this._look = false;
+      this._main.replaceChildren(h("p.help", {}, "Wird geladen …"));
+      this._foot();
+      try {
+        await Promise.all([loadSelectors(), this._loadTexts()]);
+      } catch (err) {
+        console.error("hue-taster", err);
+        this._status = { bad: true, text: "Die Auswahlfelder von Home Assistant ließen sich nicht laden. Bitte Seite neu laden." };
+      }
+      if (!this._dialog) return;
+      this._keyRender();
+    }
+    /** Texte der HA-Editoren, die sonst nur in den Einstellungen geladen sind */
+    async _loadTexts() {
+      const hass = this._hass;
+      await Promise.all([
+        hass.loadFragmentTranslation?.("config"),
+        ...["services", "conditions", "device_automation", "selector"].map((part) => hass.loadBackendTranslation?.(part)),
+      ]).catch((err) => console.warn("hue-taster", err));
+    }
+    _toUi(c) {
+      return { ...c, when: parseConditions(c.conditions), run: c.actions.length ? parseActions(c.actions) : null };
+    }
+    _payload() {
+      const events = {};
+      for (const [kind, cases] of Object.entries(this._draft.events)) {
+        if (cases.length)
+          events[kind] = {
+            cases: cases.map((c) => ({
+              conditions: c.when ? buildConditions(c.when) : c.conditions,
+              actions: c.run ? buildActions(c.run) : c.actions,
+            })),
+          };
+      }
+      return { label: this._draft.label.trim() || null, icon: this._draft.icon || null, events };
+    }
+    _changed() {
+      this._status = null;
+      this._foot();
+      this._preview?.();
+    }
+    _keyRender() {
+      const top = this._main.scrollTop;
+      const cases = this._draft.events[this._kind];
+      const filled = (kind) => this._draft.events[kind]?.length > 0;
+      const parts = [
+        h("div.chips", { role: "tablist", "aria-label": "Druckart" },
+          this._types.map((kind) =>
+            h("button.chip", {
+                role: "tab",
+                "data-kind": kind,
+                "aria-selected": String(kind === this._kind),
+                onclick: () => { this._kind = kind; this._preset = null; this._status = null; this._foot(); this._keyRender(); },
+              },
+              filled(kind) && h("i"), kindInfo(kind).name))),
+        h("p.help", {}, kindInfo(this._kind).help),
+      ];
+      if (this._errors[this._kind]) parts.push(this._warn(`Gespeicherte Belegung läuft nicht: ${this._errors[this._kind]}`, { bad: true }));
+      const gone = cases.length ? usedEntities({ events: this._payload().events }).filter((id) => !this._hass.states[id]) : [];
+      if (gone.length) parts.push(this._warn(`Gibt es in Home Assistant nicht (mehr): ${gone.join(", ")}`, { bad: true }));
+      if (filled("initial_press") && LONG.some(filled)) {
+        const free = this._types.includes("short_release") && !filled("short_release");
+        parts.push(this._warn("„Erstes Drücken“ läuft auch vor jedem langen Druck mit.", {
+          button: free && h("button.btn", { onclick: () => this._moveToShort() }, "Auf „Kurzes Drücken“ umstellen"),
+        }));
+      }
+      if (this._preset) parts.push(this._presetForm());
+      else if (!cases.length) parts.push(this._tiles());
+      else {
+        cases.forEach((c, i) => parts.push(this._case(c, i, cases)));
+        parts.push(h("button.btn.tonal", { onclick: () => this._addCase(cases) }, icon("mdi:plus"), "Sonst-Fall für Doppelfunktion"));
+      }
+      parts.push(this._lookForm());
+      this._main.replaceChildren(...parts);
+      this._main.scrollTop = top;
+      this._preview?.();
+    }
+    _moveToShort() {
+      this._draft.events.short_release = this._draft.events.initial_press;
+      this._draft.events.initial_press = [];
+      this._kind = "short_release";
+      this._changed();
+      this._keyRender();
+    }
+    _tiles() {
+      const start = (fn) => {
+        this._draft.events[this._kind] = [this._newCase(fn)];
+        this._changed();
+        this._keyRender();
+      };
+      return h("div.tiles", {},
+        Object.entries(PRESETS).map(([id, p]) =>
+          h("button.tile.wide", { onclick: () => { this._preset = { id, lights: [], covers: [] }; this._keyRender(); } }, icon(p.icon), p.text)),
+        Object.entries(FUNCTIONS).map(([id, f]) => h("button.tile", { onclick: () => start(id) }, icon(f.icon), f.text)));
+    }
+    _newCase(fn, when = { when: "always", entities: [] }) {
+      return { conditions: [], actions: [], when, run: fn === "custom" ? null : { fn, entities: [], v: { together: true } } };
+    }
+    _entities(domains, value, onchange, label) {
+      return h("label.field", {}, label && h("span", {}, label),
+        this._selector({ entity: { multiple: true, filter: [{ domain: domains }] } }, value, (v) => onchange(list(v).filter(Boolean))));
+    }
+    _presetForm() {
+      const preset = PRESETS[this._preset.id];
+      const { lights, covers } = this._preset;
+      const apply = () => {
+        this._draft.events[this._kind] = [
+          { ...this._newCase(preset.light, { when: "on", entities: [...this._preset.lights] }) },
+          this._newCase(preset.cover),
+        ];
+        const [first, second] = this._draft.events[this._kind];
+        first.run.entities = [...this._preset.lights];
+        second.run.entities = [...this._preset.covers];
+        this._preset = null;
+        this._changed();
+        this._keyRender();
+      };
+      const ok = h("button.btn.filled", { onclick: apply, disabled: !lights.length || !covers.length }, "Einsetzen");
+      const check = () => { ok.disabled = !this._preset.lights.length || !this._preset.covers.length; };
+      return h("div.case", {},
+        h("h3", {}, preset.text),
+        this._entities(LIGHT, lights, (v) => { this._preset.lights = v; check(); }, "Wenn dieses Licht an ist, wird es gedimmt"),
+        this._entities(COVER, covers, (v) => { this._preset.covers = v; check(); }, "Sonst fährt dieses Rollo"),
+        preset.help && h("p.help", {}, preset.help),
+        h("div.row", {}, h("span", { style: "flex:1" }),
+          h("button.btn", { onclick: () => { this._preset = null; this._keyRender(); } }, "Zurück"), ok));
+    }
+    _addCase(cases) {
+      // Der bisherige Fall braucht eine Bedingung, sonst käme der neue nie dran
+      const last = cases[cases.length - 1];
+      if (last.when?.when === "always") {
+        const lights = last.run && FUNCTIONS[last.run.fn].domains === LIGHT ? last.run.entities : [];
+        last.when = { when: "on", entities: [...lights] };
+      }
+      cases.push(this._newCase(last.run?.fn === "darker" ? "cover_close" : "cover_open"));
+      this._changed();
+      this._keyRender();
+    }
+    _case(c, index, cases) {
+      const change = () => this._changed();
+      const redraw = () => { this._changed(); this._keyRender(); };
+      const whenOptions = { always: index ? "Immer (alles andere)" : "Immer", on: "Ist an", off: "Ist aus", custom: "Eigene Bedingung" };
+      const swap = (a, b) => { [cases[a], cases[b]] = [cases[b], cases[a]]; redraw(); };
+      const blocked = index < cases.length - 1 && c.when?.when === "always";
+
+      const setWhen = (value) => {
+        if (value === "custom") {
+          c.conditions = c.when ? buildConditions(c.when).filter((x) => x.entity_id.length) : c.conditions;
+          c.when = null;
+        } else {
+          const lights = c.run && FUNCTIONS[c.run.fn].domains === LIGHT ? c.run.entities : [];
+          c.when = { when: value, entities: value === "always" ? [] : c.when?.entities.length ? c.when.entities : [...lights] };
+        }
+        redraw();
+      };
+      const setRun = (fn) => {
+        if (fn === "custom") {
+          c.actions = c.run ? buildActions(c.run).filter(() => c.run.entities.length) : c.actions;
+          c.run = null;
+        } else {
+          const keep = c.run && FUNCTIONS[c.run.fn].domains === FUNCTIONS[fn].domains;
+          c.run = { fn, entities: keep ? c.run.entities : [], v: keep ? c.run.v : { together: true } };
+        }
+        redraw();
+      };
+
+      return h("div.case", {},
+        h("div.row", {}, h("b", {}, index ? "Sonst" : "Wenn"),
+          this._choice(whenOptions, c.when ? c.when.when : "custom", setWhen, "Bedingung")),
+        c.when && c.when.when !== "always" &&
+          this._entities([...LIGHT, ...SWITCH, "binary_sensor", "group"], c.when.entities, (v) => { c.when.entities = v; change(); },
+            c.when.when === "on" ? "Mindestens eines davon ist an" : "Alle davon sind aus"),
+        !c.when && h("div.editor", {}, this._selector({ condition: {} }, c.conditions, (v) => { c.conditions = list(v); change(); })),
+        h("div.row.do", {}, h("b", {}, "Dann"),
+          this._choice(Object.fromEntries(Object.entries(FUNCTIONS).map(([id, f]) => [id, f.text])), c.run ? c.run.fn : "custom", setRun, "Funktion")),
+        c.run ? this._runForm(c.run, change) : h("div.editor", {}, this._selector({ action: {} }, c.actions, (v) => { c.actions = list(v); change(); })),
+        blocked && h("div", { style: "margin-top:12px" }, this._warn("Dieser Fall trifft immer zu, die folgenden kommen nie dran.")),
+        h("div.tools", {},
+          index > 0 && h("button.round", { "aria-label": "Fall nach oben", onclick: () => swap(index, index - 1) }, icon("mdi:arrow-up")),
+          index < cases.length - 1 && h("button.round", { "aria-label": "Fall nach unten", onclick: () => swap(index, index + 1) }, icon("mdi:arrow-down")),
+          h("button.round", { "aria-label": "Fall löschen", onclick: () => { cases.splice(index, 1); redraw(); } }, icon("mdi:delete-outline"))),
+      );
+    }
+    _runForm(run, change) {
+      const { fields, domains } = FUNCTIONS[run.fn];
+      const { v } = run;
+      const parts = [];
+      const extra = h("div");
+      const optional = (text, active, toggle) => {
+        const box = h("input", { type: "checkbox", checked: active, onchange: () => { toggle(box.checked); drawExtra(); change(); } });
+        return h("label.check", {}, box, h("span", {}, text));
+      };
+      const drawExtra = () => {
+        const rows = [];
+        if (fields.includes("together") && run.entities.length > 1) {
+          const box = h("input", { type: "checkbox", checked: !!v.together, onchange: () => { v.together = box.checked; change(); } });
+          rows.push(h("label.check", {}, box, h("span", {}, "Zusammen schalten",
+            h("small", {}, "Ist eine Lampe an, gehen alle aus. Ohne Haken wechselt jede Lampe für sich."))));
+        }
+        if (fields.includes("brightness")) {
+          rows.push(optional("Helligkeit festlegen", !!v.brightness, (on) => { v.brightness = on ? 100 : undefined; }));
+          if (v.brightness)
+            rows.push(this._selector({ number: { min: 1, max: 100, unit_of_measurement: "%", mode: "slider" } }, v.brightness, (n) => { if (n) { v.brightness = n; change(); } }));
+        }
+        if (fields.includes("color")) {
+          const mode = v.rgb ? "rgb" : v.kelvin ? "kelvin" : "none";
+          rows.push(h("label.field", { style: "margin-top:8px" }, h("span", {}, "Farbe"),
+            this._choice({ none: "Unverändert lassen", kelvin: "Weißton", rgb: "Farbe" }, mode, (m) => {
+              v.rgb = m === "rgb" ? [255, 120, 0] : undefined;
+              v.kelvin = m === "kelvin" ? 2700 : undefined;
+              drawExtra();
+              change();
+            }, "Farbe")));
+          if (v.kelvin) rows.push(this._selector({ color_temp: { unit: "kelvin", min: 2000, max: 6500 } }, v.kelvin, (n) => { v.kelvin = n; change(); }));
+          if (v.rgb) rows.push(this._selector({ color_rgb: {} }, v.rgb, (c) => { v.rgb = c; change(); }));
+        }
+        if (fields.includes("step")) {
+          v.step ??= STEP;
+          rows.push(h("label.field", {}, h("span", {}, "Je Druck um"),
+            this._selector({ number: { min: 1, max: 100, unit_of_measurement: "%", mode: "slider" } }, v.step, (n) => { if (n) { v.step = n; change(); } })));
+        }
+        if (fields.includes("position")) {
+          v.position ??= 50;
+          rows.push(h("label.field", {}, h("span", {}, "Position (0 % zu, 100 % offen)"),
+            this._selector({ number: { min: 0, max: 100, unit_of_measurement: "%", mode: "slider" } }, v.position, (n) => { v.position = n ?? 0; change(); })));
+        }
+        extra.replaceChildren(...rows);
+      };
+      const label = domains === COVER ? "Rollo" : domains === LIGHT ? "Lampe" : null;
+      parts.push(this._entities(domains, run.entities, (value) => { run.entities = value; drawExtra(); change(); }, label));
+      drawExtra();
+      parts.push(extra);
+      return h("div", { style: "margin-top:10px" }, parts);
+    }
+    _lookForm() {
+      const input = h("input", { type: "text", maxLength: 60, value: this._draft.label, oninput: () => { this._draft.label = input.value; this._changed(); } });
+      const chosen = customElements.get("ha-selector") &&
+        this._selector({ icon: {} }, this._draft.icon, (v) => { this._draft.icon = v || ""; this._changed(); });
+      this._preview = () => {
+        input.placeholder = describeKey(this._hass, { ...this._payload(), label: null }).auto || "Nicht belegt";
+      };
+      return h("details", { open: this._look, ontoggle: (ev) => { this._look = ev.target.open; } },
+        h("summary", {}, "Beschriftung und Symbol"),
+        h("label.field", {}, h("span", {}, "Beschriftung, leer für automatisch"), input),
+        h("label.field", {}, h("span", {}, "Symbol, leer für automatisch"), chosen));
+    }
+    _missing() {
+      for (const [kind, cases] of Object.entries(this._draft.events)) {
+        for (const [i, c] of cases.entries()) {
+          const text =
+            c.when && c.when.when !== "always" && !c.when.entities.length ? "Bei der Bedingung fehlt noch das Gerät."
+            : c.run && !c.run.entities.length ? `Bei „${FUNCTIONS[c.run.fn].text}“ fehlt noch die Auswahl.`
+            : !c.when && !c.conditions.length ? "Bei „Eigene Bedingung“ fehlt noch die Bedingung."
+            : !c.run && !c.actions.length && i === cases.length - 1 ? "Bei „Eigene Aktion“ fehlt noch die Aktion."
+            : null;
+          if (text) return { kind, text };
+        }
+      }
+      return null;
+    }
+    /** Ist etwas unvollständig, dorthin springen und Bescheid geben. */
+    _complete(kindOnly) {
+      const missing = this._missing();
+      if (!missing || (kindOnly && missing.kind !== this._kind)) return true;
+      if (missing.kind !== this._kind) { this._kind = missing.kind; this._keyRender(); }
+      this._status = { bad: true, text: missing.text };
+      this._foot();
+      return false;
+    }
+    _keyButtons() {
+      const cases = this._draft.events[this._kind];
+      return [
+        h("button.btn", { disabled: this._busy || !cases.length, onclick: () => this._test() }, icon("mdi:play"), "Testen"),
+        h("span.grow"),
+        h("button.btn.filled", { disabled: this._busy || !this._dirty(), onclick: () => this._save() }, "Speichern"),
+      ];
+    }
+    _test() {
+      if (!this._complete(true)) return;
+      this._run(async () => {
+        const { cases } = this._payload().events[this._kind];
+        const result = await this._call("test", { taster: this._params.id, key: this._params.key, event: this._kind, cases });
+        this._status = result.status === "done"
+          ? { text: `Ausgeführt: ${describeActions(this._hass, cases[result.case].actions)}` }
+          : { bad: true, text: result.status === "no_match" ? "Gerade passt keine Bedingung." : resultText(result) };
+      });
+    }
+    _save() {
+      if (!this._complete(false)) return;
+      this._run(async () => {
+        await this._call("set_key", { taster: this._params.id, key: this._params.key, ...this._payload() });
+        this._finish();
+      });
+    }
+
+    // --- Taster hinzufügen oder austauschen ----------------------------------
+
+    async _addStart() {
+      const { replace } = this._params;
+      this._title.textContent = replace ? "Taster austauschen" : "Taster hinzufügen";
+      this._subtitle.textContent = replace ? `„${store.get(replace).name}“, die Belegung bleibt` : "";
+      this._found = null;
+      this._picked = new Map();
+      this._results = null;
+      this._single = { name: "", entities: {}, from: "" };
+      this._main.replaceChildren(h("p.help", {}, "Suche Taster …"));
+      this._foot();
+      await this._run(async () => {
+        this._found = await this._call("available");
+        const current = replace && store.get(replace).source;
+        // Mit der Quelle anfangen, in der etwas zu holen ist
+        this._source = ["z2m", "hue"].find((kind) => this._found[kind].length && kind !== current) ||
+          ["hue", "z2m"].find((kind) => this._found[kind].length) || "hue";
+        this._addRender();
+      });
+      loadSelectors().then(() => this._source === "entities" && this._addRender(), () => {});
+    }
+    _addRender() {
+      if (!this._dialog || !this._found) return;
+      const top = this._main.scrollTop;
+      const choose = (kind) => { this._source = kind; this._status = null; this._addRender(); this._foot(); };
+      this._main.replaceChildren(
+        h("div.field", {}, h("span", {}, "Woher kommt der Taster?")),
+        h("div.chips", { role: "tablist", "aria-label": "Quelle", style: "margin-bottom:16px" },
+          Object.entries(SOURCES).map(([kind, text]) =>
+            h("button.chip", { role: "tab", "aria-selected": String(kind === this._source), onclick: () => choose(kind) }, text))),
+        ...(this._source === "entities" ? this._singleForm() : this._deviceList()));
+      this._main.scrollTop = top;
+    }
+    /** Belegungen, deren Taster verschwunden ist, etwa beim Umzug nach Zigbee2MQTT */
+    _legacies() {
+      return {
+        ...Object.fromEntries(store.tasters.filter((t) => t.missing).map((t) => [`t:${t.id}`, `${t.name} (bisheriger Taster)`])),
+        ...Object.fromEntries(this._found.orphans.map((a) => [`a:${a.entity_id}`, `${a.name} (Automation)`])),
+      };
+    }
+    _legacyField(value, onchange) {
+      const options = this._legacies();
+      if (this._params.replace || !Object.keys(options).length) return null;
+      return h("label.field", { style: "margin-top:12px" }, h("span", {}, "Belegung eines Tasters übernehmen, den es nicht mehr gibt"),
+        this._choice({ "": "Nein, leer anfangen", ...options }, value, onchange, "Belegung übernehmen"));
+    }
+    _deviceList() {
+      const devices = this._found[this._source];
+      if (!devices.length) {
+        return [h("p.help", {}, this._source === "hue"
+          ? "An der Hue Bridge ist kein freier Taster."
+          : this._found.mqtt
+            ? "Kein freier Taster gefunden. Er muss in Zigbee2MQTT angelernt und dort eingeschaltet sein."
+            : "MQTT ist in Home Assistant nicht eingerichtet.")];
+      }
+      const { replace } = this._params;
+      const key = (device) => JSON.stringify(device.source);
+      const names = new Map([...this._found.hue, ...this._found.z2m].map((d) => [d.device_id, d.device_name]));
+      const pick = (device, on) => {
+        if (!on) return this._picked.delete(key(device));
+        if (replace) this._picked.clear();
+        const automations = device.automations.filter((a) => !a.reason && a.on).map((a) => a.entity_id);
+        // Gleicher Name: sehr wahrscheinlich derselbe Taster
+        const twin = automations.length || replace ? "" :
+          Object.entries(this._legacies()).find(([, text]) => text.startsWith(`${device.device_name} (`))?.[0] || "";
+        this._picked.set(key(device), { source: device.source, automations: new Set(automations), from: twin });
+      };
+      const redraw = () => { this._addRender(); this._foot(); };
+
+      const rows = devices.map((device) => {
+        const picked = this._picked.get(key(device));
+        const box = h("input", { type: replace ? "radio" : "checkbox", name: "geraet", checked: !!picked, onchange: () => { pick(device, box.checked); redraw(); } });
+        const lines = replace ? [] : device.automations.map((a) => {
+          if (a.reason) return h("div.info", {}, `„${a.name}“ bleibt, wie sie ist: ${a.reason}.`);
+          if (!a.on) return h("div.info", {}, `„${a.name}“ ist ausgeschaltet.`);
+          if (!picked) return h("div.info", {}, `Automation „${a.name}“ gefunden`);
+          const others = a.devices.filter((id) => id !== device.device_id &&
+            ![...this._found.hue, ...this._found.z2m].some((d) => d.device_id === id && this._picked.get(key(d))?.automations.has(a.entity_id)));
+          const take = h("input", { type: "checkbox", checked: picked.automations.has(a.entity_id), onchange: () => { picked.automations[take.checked ? "add" : "delete"](a.entity_id); redraw(); } });
+          return h("label.check", {}, take, h("span", {}, `Belegung aus „${a.name}“ übernehmen`,
+            others.length > 0 && picked.automations.has(a.entity_id) &&
+              h("small.bad-text", {}, `Gilt auch für ${others.map((id) => names.get(id) || "einen anderen Taster").join(", ")}. Bitte mit auswählen.`)));
+        });
+        const legacy = picked && !device.automations.some((a) => !a.reason && a.on) && this._legacyField(picked.from, (v) => { picked.from = v; });
+        return h("div.device", {},
+          h("label.check", {}, box, h("span", {}, device.device_name || "Taster", h("small", {}, device.area || "Ohne Bereich"))),
+          lines, legacy && h("div", { style: "margin:0 0 12px 32px" }, legacy));
+      });
+      const all = devices.every((d) => this._picked.has(key(d)));
+      const everything = h("input", { type: "checkbox", checked: all, onchange: () => { devices.forEach((d) => pick(d, everything.checked)); redraw(); } });
+      return [
+        !replace && h("p.help", { style: "margin-top:0" }, this._source === "hue"
+          ? "Übernommene Automationen werden ausgeschaltet, nicht gelöscht. Ist ein Taster auch in der Hue App belegt, reagieren beide."
+          : "Übernommene Automationen werden ausgeschaltet, nicht gelöscht."),
+        !replace && devices.length > 1 && h("div.device", {}, h("label.check", {}, everything, h("span", {}, "Alle auswählen"))),
+        ...rows,
+      ].filter(Boolean);
+    }
+    _singleForm() {
+      if (!customElements.get("ha-selector")) return [h("p.help", {}, "Wird geladen …")];
+      const { entities } = this._single;
+      const chosen = (key, value) => {
+        const first = !Object.values(entities).some(Boolean);
+        if (value) entities[key] = value;
+        else delete entities[key];
+        if (first && value) this._fillSiblings(key, value);
+        this._status = null;
+        this._addRender();
+        this._foot();
+      };
+      const name = h("input", { type: "text", maxLength: 60, value: this._single.name, oninput: () => { this._single.name = name.value; } });
+      return [
+        h("p.help", { style: "margin-top:0" }, "Für Taster, bei denen jede Taste eine eigene Event-Entität hat. Weniger als vier geht auch."),
+        ...["1", "2", "3", "4"].map((key) =>
+          h("label.field", {}, h("span", {}, `Taste ${key}`),
+            this._selector({ entity: { filter: [{ domain: "event" }] } }, entities[key], (v) => chosen(key, v)))),
+        !this._params.replace && h("label.field", {}, h("span", {}, "Name, leer für den Namen des Geräts"), name),
+        this._legacyField(this._single.from, (v) => { this._single.from = v; }),
+      ].filter(Boolean);
+    }
+    /** Nach der ersten Wahl die übrigen Tasten desselben Geräts einsetzen. */
+    _fillSiblings(key, value) {
+      if (key !== "1") return;
+      const device = this._hass.entities[value]?.device_id;
+      if (!device) return;
+      const rest = Object.values(this._hass.entities)
+        .filter((e) => e.device_id === device && e.entity_id.startsWith("event.") && e.entity_id > value)
+        .map((e) => e.entity_id)
+        .sort((a, b) => a.localeCompare(b, "de", { numeric: true }));
+      rest.slice(0, 3).forEach((id, i) => { this._single.entities[String(i + 2)] = id; });
+    }
+    _choices() {
+      if (this._source !== "entities") return [...this._picked.values()];
+      const { entities, name, from } = this._single;
+      if (!Object.values(entities).some(Boolean)) return [];
+      return [{ source: { kind: "entities", entities }, name, from, automations: new Set() }];
+    }
+    _addButtons() {
+      if (this._results) return [h("span.grow"), h("button.btn.filled", { onclick: () => this._finish() }, "Fertig")];
+      const n = this._found ? this._choices().length : 0;
+      const text = this._params.replace ? "Austauschen" : n > 1 ? `${n} Taster hinzufügen` : "Hinzufügen";
+      return [
+        h("span.grow"),
+        h("button.btn.filled", { disabled: this._busy || !n, onclick: () => this._add() }, this._busy && n ? "Einen Moment …" : text),
+      ];
+    }
+    _add() {
+      this._run(async () => {
+        const choices = this._choices();
+        const { replace } = this._params;
+        if (replace) {
+          await this._call("update", { taster: replace, source: choices[0].source });
+          return this._finish();
+        }
+        const items = [];
+        const failed = [];
+        for (const { source, name, automations, from } of choices) {
+          const [type, id] = [from?.slice(0, 1), from?.slice(2)];
+          if (type === "t") {
+            // Der bisherige Taster zieht samt Belegung auf das neue Gerät um
+            await this._call("update", { taster: id, source });
+          } else {
+            items.push({ source, automations: [...automations, ...(type === "a" ? [id] : [])], ...(name ? { name } : {}) });
+          }
+        }
+        if (items.length) failed.push(...(await this._call("add", { items })).filter((r) => r.error));
+        if (!failed.length) return this._finish();
+        this._results = failed;
+        this._main.replaceChildren(
+          h("p.help", { style: "margin-top:0" }, "Die Taster sind da. Diese Automationen brauchen dich noch:"),
+          ...failed.map((r) => this._warn([h("b", {}, r.name), h("br"), r.error])));
+      });
+    }
+
+    // --- Einstellungen eines Tasters ------------------------------------------
+
+    async _settingsStart() {
+      this._title.textContent = this._taster.name;
+      this._subtitle.textContent = this._taster.area || "";
+      this._automations = null;
+      this._removing = false;
+      this._settingsRender();
+      this._foot();
+      await this._run(async () => {
+        this._automations = await this._call("automations", { taster: this._params.id });
+        this._settingsRender();
+      });
+    }
+    _settingsRender() {
+      const taster = this._taster;
+      if (!taster || !this._dialog) return;
+      const id = taster.id;
+      const done = (text) => { this._status = { text }; };
+      const name = h("input", { type: "text", maxLength: 60, value: taster.own_name || "", placeholder: taster.device_name || "Name",
+        onchange: () => this._run(async () => {
+          await this._call("update", { taster: id, name: name.value });
+          this._title.textContent = name.value.trim() || taster.device_name;
+          done("Name gespeichert");
+        }) });
+      const parts = [
+        h("section", {},
+          h("label.field", {}, h("span", {}, "Name, leer für den Namen des Geräts"), name),
+          h("label.field", { style: "margin-top:14px" }, h("span", {}, "Wenn noch eine Aktion läuft"),
+            this._choice(MODES, taster.mode, (mode) => this._run(async () => { await this._call("update", { taster: id, mode }); done("Gespeichert"); }), "Ablauf"))),
+      ];
+
+      parts.push(h("section", {}, h("h3", {}, "Quelle"),
+        h("div.row", {},
+          h("span", { style: "flex:1;font-size:14px;line-height:1.35" }, SOURCES[taster.source], taster.missing && h("div.bad-text", {}, "Gerät nicht mehr da")),
+          h("button.btn.tonal", { onclick: () => this.showDialog({ view: "add", replace: id }) }, "Austauschen …"))));
+
+      const active = (this._automations || []).filter((a) => a.on);
+      if (active.length) {
+        parts.push(h("section", {}, h("h3", {}, "Automationen auf diesem Taster"),
+          h("p.help", { style: "margin-top:0" }, "Diese sind eingeschaltet und laufen zusätzlich zur Belegung hier."),
+          active.map((a) => this._warn(a.reason ? `„${a.name}“ lässt sich nicht übernehmen: ${a.reason}.` : `„${a.name}“`, {
+            button: !a.reason && a.devices.length === 1 && h("button.btn", { onclick: () => this._run(async () => {
+              const [result] = await this._call("import", { taster: id, automations: [a.entity_id] });
+              if (result.error) throw new Error(`„${a.name}“: ${result.error}`);
+              this._automations = await this._call("automations", { taster: id });
+              this._settingsRender();
+              done("Übernommen und ausgeschaltet");
+            }) }, "Belegung übernehmen"),
+          }))));
+      }
+
+      const others = store.tasters.filter((t) => t.id !== id && t.keys.some((k) => Object.keys(k.events).length));
+      if (others.length) {
+        const options = { "": "Taster wählen …", ...Object.fromEntries(others.map((t) => [t.id, t.name])) };
+        const go = h("button.btn.tonal", { disabled: true, onclick: () => this._run(async () => {
+          await this._call("copy", { source: from.value, target: id });
+          done(`Belegung von „${store.get(from.value)?.name}“ kopiert`);
+        }) }, "Kopieren");
+        const from = this._choice(options, "", (v) => { go.disabled = !v; }, "Belegung kopieren von");
+        parts.push(h("section", {}, h("h3", {}, "Belegung kopieren von"),
+          h("p.help", { style: "margin-top:0" }, "Überschreibt alle Tasten dieses Tasters."),
+          h("div.row", {}, from, go)));
+      }
+
+      const restore = h("input", { type: "checkbox", checked: true });
+      parts.push(h("section", {}, this._removing
+        ? [h("h3", {}, "Taster aus der Integration entfernen?"),
+           h("p.help", { style: "margin-top:0" }, "Die Belegung hier wird gelöscht. Der Taster selbst bleibt angelernt."),
+           taster.imported.length > 0 && h("label.check", {}, restore, h("span", {}, "Alte Automation wieder einschalten",
+             h("small", {}, taster.imported.map((e) => entityName(this._hass, e)).join(", ")))),
+           h("div.row", {}, h("span", { style: "flex:1" }),
+             h("button.btn", { onclick: () => { this._removing = false; this._settingsRender(); } }, "Abbrechen"),
+             h("button.btn.danger", { onclick: () => this._run(async () => {
+               await this._call("remove", { taster: id, restore: taster.imported.length > 0 && restore.checked });
+               this._finish();
+             }) }, "Entfernen"))]
+        : h("button.btn.danger", { style: "margin-left:-18px", onclick: () => { this._removing = true; this._settingsRender(); this._main.scrollTop = 1e6; } }, "Taster entfernen")));
+      this._main.replaceChildren(...parts);
+    }
+    _settingsButtons() {
+      return [h("span.grow"), h("button.btn.filled", { onclick: () => this.closeDialog() }, "Fertig")];
+    }
+  }
+  customElements.define(DIALOG, TasterDialog);
+
+  // --------------------------------------------------------- Dashboard-Karte
+
+  class TasterCard extends HTMLElement {
+    static getStubConfig() {
+      return {};
+    }
+    static getConfigForm() {
+      const hass = document.querySelector("home-assistant")?.hass;
+      if (hass) store.connect(hass);
+      return {
+        schema: [
+          { name: "title", selector: { text: {} } },
+          {
+            name: "taster",
+            selector: {
+              select: {
+                multiple: true,
+                mode: "list",
+                options: (store.tasters || []).map((t) => ({ value: t.id, label: t.area ? `${t.name} (${t.area})` : t.name })),
+              },
+            },
+          },
+        ],
+        computeLabel: (field) => ({ title: "Überschrift", taster: "Taster" })[field.name],
+        computeHelper: (field) => (field.name === "taster" ? "Ohne Auswahl werden alle angezeigt, nach Räumen sortiert." : undefined),
+      };
+    }
+    setConfig(config) {
+      if (config.taster !== undefined && !Array.isArray(config.taster)) throw new Error("„taster“ muss eine Liste sein");
+      this._config = config;
+      if (!this._board) {
+        this.attachShadow({ mode: "open" });
+        this._board = document.createElement(BOARD);
+        this._title = h("div.title");
+        this.shadowRoot.append(
+          h("style", { textContent: `
+            :host { display: block; }
+            ha-card { padding: 16px; height: 100%; box-sizing: border-box; }
+            .title { font-size: var(--ha-card-header-font-size, 20px); line-height: 1.3; margin: 0 4px 14px; }
+            .title:empty { display: none; }` }),
+          h("ha-card", {}, this._title, this._board));
+      }
+      this._title.textContent = config.title || "";
+      this._board.only = config.taster || null;
+      if (this._hass) {
+        this._board.hass = this._hass;
+        this._board._render();
+      }
+    }
+    set hass(hass) {
+      this._hass = hass;
+      if (this._board) this._board.hass = hass;
+    }
+    getCardSize() {
+      return 7;
+    }
+    getGridOptions() {
+      return { columns: this._config?.taster?.length === 1 ? 6 : 12, min_columns: 4, rows: "auto" };
+    }
+  }
+  customElements.define(CARD, TasterCard);
+  (window.customCards ??= []).push({
+    type: CARD,
+    name: "Hue Taster",
+    description: "Taster als Bild mit Beschriftung, Antippen zum Belegen",
+    preview: true,
+  });
+
+  // ------------------------------------------------------------ Seitenleiste
+
+  class TasterPanel extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+      this._menu = document.createElement("ha-menu-button");
+      this._board = document.createElement(BOARD);
+      this._add = h("button", { "aria-label": "Taster hinzufügen", title: "Taster hinzufügen", onclick: () => openDialog(this, { view: "add" }) }, icon("mdi:plus"));
+      this.shadowRoot.append(
+        h("style", { textContent: `
+          :host { display: block; min-height: 100vh; background: var(--primary-background-color); color: var(--primary-text-color); }
+          header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; height: var(--header-height, 56px); padding: 0 8px; padding-top: env(safe-area-inset-top);
+            background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff); border-bottom: var(--app-header-border-bottom, none); }
+          h1 { flex: 1; font-size: 20px; font-weight: 400; margin: 0 0 0 12px; }
+          button { width: 48px; height: 48px; border: 0; background: none; color: inherit; cursor: pointer; border-radius: 50%; display: grid; place-items: center; }
+          button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+          main { max-width: 1200px; margin: 0 auto; padding: 16px 16px calc(32px + env(safe-area-inset-bottom)); }` }),
+        h("header", {}, this._menu, h("h1", {}, "Hue Taster"), this._add),
+        h("main", {}, this._board));
+    }
+    set hass(hass) {
+      this._menu.hass = hass;
+      this._board.hass = hass;
+      this._add.hidden = !hass.user?.is_admin;
+    }
+    set narrow(narrow) {
+      this._menu.narrow = narrow;
+    }
+  }
+  customElements.define(PANEL, TasterPanel);
+})();

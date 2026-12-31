@@ -1,0 +1,30 @@
+{
+  "title": "Hue Taster",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Hue Taster einrichten",
+        "description": "Die Taster von Hue Bridge oder Zigbee2MQTT gibst du danach in der Seitenleiste unter „Hue Taster“ frei. Vorhandene Taster-Automationen lassen sich dabei übernehmen.",
+        "data": {
+          "panel": "In der Seitenleiste anzeigen"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Hue Taster ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hue Taster",
+        "data": {
+          "panel": "In der Seitenleiste anzeigen"
+        },
+        "data_description": {
+          "panel": "Ohne Seitenleiste erreichst du alles über die Karte „Hue Taster“ auf einem Dashboard."
+        }
+      }
+    }
+  }
+}

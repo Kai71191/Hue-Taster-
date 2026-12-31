@@ -1,0 +1,89 @@
+# Zwei typische Taster-Automationen. Die Geräte-IDs setzt conftest.py ein.
+- id: bett_links
+  alias: Taster Bett Links
+  description: ''
+  triggers:
+    - {device_id: BETT_LINKS, domain: hue, type: initial_press, subtype: 1, unique_id: 00000000-0000-4000-8000-000000000001, trigger: device, id: '1'}
+    - {device_id: BETT_LINKS, domain: hue, type: initial_press, subtype: 2, unique_id: 00000000-0000-4000-8000-000000000002, trigger: device, id: '2'}
+    - {device_id: BETT_LINKS, domain: hue, type: initial_press, subtype: 3, unique_id: 00000000-0000-4000-8000-000000000003, trigger: device, id: '3'}
+    - {device_id: BETT_LINKS, domain: hue, type: initial_press, subtype: 4, unique_id: 00000000-0000-4000-8000-000000000004, trigger: device, id: '4'}
+  conditions: []
+  actions:
+    - choose:
+        - conditions:
+            - condition: trigger
+              id: ['1']
+          sequence:
+            - action: light.toggle
+              metadata: {}
+              target:
+                entity_id: light.nachttisch_links
+              data:
+                rgb_color: [194, 0, 0]
+                brightness_pct: 33
+        - conditions:
+            - condition: trigger
+              id: ['2']
+          sequence: []
+        - conditions:
+            - condition: trigger
+              id: ['3']
+          sequence: []
+        - conditions:
+            - condition: trigger
+              id: ['4']
+          sequence:
+            - action: light.toggle
+              metadata: {}
+              target:
+                entity_id: [light.nachttisch_links, light.nachttisch_rechts, light.bett]
+              data:
+                color_temp_kelvin: 2000
+  mode: restart
+- id: buero_wand
+  alias: Taster Büro Wand
+  description: ''
+  triggers:
+    - {device_id: BUERO_WAND, domain: hue, type: initial_press, subtype: 1, unique_id: 00000000-0000-4000-8000-000000000005, trigger: device, id: '1'}
+    - {device_id: BUERO_WAND, domain: hue, type: initial_press, subtype: 2, unique_id: 00000000-0000-4000-8000-000000000006, trigger: device, id: '2'}
+    - {device_id: BUERO_WAND, domain: hue, type: initial_press, subtype: 3, unique_id: 00000000-0000-4000-8000-000000000007, trigger: device, id: '3'}
+    - {device_id: BUERO_WAND, domain: hue, type: initial_press, subtype: 4, unique_id: 00000000-0000-4000-8000-000000000008, trigger: device, id: '4'}
+  conditions: []
+  actions:
+    - choose:
+        - conditions:
+            - condition: trigger
+              id: ['2']
+            - {condition: device, type: is_off, device_id: BUERO_LICHT, entity_id: BUERO_LICHT_ENTITY, domain: light}
+          sequence:
+            - action: cover.open_cover
+              metadata: {}
+              target:
+                entity_id:
+                  - cover.rollo_buero_links
+                  - cover.rollo_buero_rechts
+              data: {}
+        - conditions:
+            - condition: trigger
+              id: ['3']
+            - {condition: device, type: is_off, device_id: BUERO_LICHT, entity_id: BUERO_LICHT_ENTITY, domain: light}
+          sequence:
+            - action: cover.close_cover
+              metadata: {}
+              target:
+                entity_id:
+                  - cover.rollo_buero_links
+                  - cover.rollo_buero_rechts
+              data: {}
+        - conditions:
+            - condition: trigger
+              id: ['4']
+          sequence:
+            - action: cover.stop_cover
+              metadata: {}
+              target:
+                entity_id:
+                  - cover.rollo_buero_rechts
+                  - cover.rollo_buero_links
+              data: {}
+  mode: restart

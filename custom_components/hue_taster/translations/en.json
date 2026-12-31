@@ -1,0 +1,30 @@
+{
+  "title": "Hue Taster",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Hue Taster",
+        "description": "After this step, add your switches from the Hue Bridge or Zigbee2MQTT in the sidebar under \"Hue Taster\". Existing switch automations can be imported there.",
+        "data": {
+          "panel": "Show in sidebar"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Hue Taster is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hue Taster",
+        "data": {
+          "panel": "Show in sidebar"
+        },
+        "data_description": {
+          "panel": "Without the sidebar entry, everything is available from the \"Hue Taster\" card on a dashboard."
+        }
+      }
+    }
+  }
+}

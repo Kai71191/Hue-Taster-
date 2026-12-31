@@ -1,0 +1,88 @@
+# Hue Taster
+
+Zeigt deine Hue Taster als Bild auf dem Dashboard, egal ob sie an der Hue Bridge oder an Zigbee2MQTT hängen, beschriftet mit dem, was auf jeder Taste liegt. Antippen öffnet die Taste zum Ändern. Beim Drücken blinkt sie auf.
+
+![Vorschau](docs/vorschau.png)
+
+## Einrichten
+
+1. Integration installieren und Home Assistant neu starten.
+   - **Über GitHub:** Einstellungen → Marketplace → Über Link hinzufügen, dann die Adresse dieses Repositorys.
+   - **Von Hand:** Den Ordner `custom_components/hue_taster` nach `/config/custom_components/` kopieren.
+2. Einstellungen → Geräte & Dienste → Integration hinzufügen → **Hue Taster**.
+3. In der Seitenleiste **Hue Taster** öffnen und **Taster hinzufügen**.
+
+Vorhandene Taster-Automationen werden dabei gefunden. Mit Haken wandert ihre Belegung auf die Tasten, und die Automation wird ausgeschaltet. Gelöscht wird nichts. Entfernst du den Taster wieder, kann die alte Automation wieder eingeschaltet werden.
+
+Braucht Home Assistant 2026.11 oder neuer.
+
+## Woher der Taster kommt
+
+Beim Hinzufügen wählst du die Quelle:
+
+| Quelle | Für |
+| --- | --- |
+| Hue Bridge | Taster in der Hue-Integration, ab der zweiten Bridge-Generation |
+| Zigbee2MQTT | Taster, die direkt an Zigbee2MQTT angelernt sind |
+| 4 einzelne Entitäten | Taster, bei denen jede Taste eine eigene Event-Entität hat |
+
+Zigbee2MQTT legt für Taster normalerweise keine Entitäten an. Das ist in Ordnung: Die Integration liest die Tastendrücke direkt über MQTT, `experimental_event_entities` muss nicht eingeschaltet sein.
+
+### Von Hue zu Zigbee2MQTT umziehen
+
+1. Den Taster zuerst hier freigeben und die Automation übernehmen.
+2. Taster aus Hue entfernen und in Zigbee2MQTT anlernen.
+3. Hier auf das Zahnrad des Tasters tippen, **Austauschen …**, Zigbee2MQTT und das neue Gerät wählen. Die Belegung bleibt.
+
+Ist der Taster schon umgezogen, füge ihn über Zigbee2MQTT hinzu und wähle dabei die Belegung seiner alten Automation aus. Die alte Automation kannst du danach löschen, Home Assistant meldet sie sonst als fehlerhaft.
+
+## Karte
+
+```yaml
+type: custom:hue-taster-card
+```
+
+Ohne weitere Angaben zeigt sie alle Taster. Überschrift und Auswahl stellst du im Karteneditor ein.
+
+## Farben beim Drücken
+
+| Farbe | Bedeutung |
+| --- | --- |
+| Grün | Angekommen und ausgeführt |
+| Orange | Angekommen, aber nicht belegt oder keine Bedingung passt |
+| Rot | Aktion fehlgeschlagen, der Grund steht unter dem Taster |
+
+Bleibt die Taste dunkel, kommt der Druck nicht in Home Assistant an.
+
+## Belegen
+
+Jede Taste kennt die Druckarten der Hue-Integration, auch wenn sie über Zigbee2MQTT kommt:
+
+| Druckart | Wann |
+| --- | --- |
+| Erstes Drücken | sofort, auch am Anfang eines langen Drucks |
+| Kurzes Drücken | beim Loslassen nach kurzem Druck |
+| Langes Drücken | einmal, sobald lang gedrückt ist |
+| Wiederholung | immer wieder, solange gehalten wird |
+| Langes Loslassen | beim Loslassen nach langem Halten |
+
+Pro Druckart gibt es einen oder mehrere Fälle. Von oben nach unten läuft der erste, dessen Bedingung passt. Damit gehen Doppelfunktionen wie „Heller, sonst Rollo hoch“, dafür gibt es fertige Vorlagen. Für alles andere öffnen „Eigene Bedingung“ und „Eigene Aktion“ die Editoren von Home Assistant.
+
+**Testen** führt den Entwurf einmal aus, ohne ihn zu speichern.
+
+## Gut zu wissen
+
+- Ist ein Taster zusätzlich in der Hue App belegt, reagieren beide.
+- Beim Dunklerstellen geht das Licht irgendwann aus. Bei „Dunkler, sonst Rollo runter“ fährt der nächste Druck dann das Rollo.
+- Gespeichert wird nur, wenn du etwas änderst, nicht beim Drücken. Ausgeführte Tastendrücke stehen im Logbuch.
+- Der Drehring des Tap Dial wird nicht unterstützt, seine vier Tasten schon.
+- Automationen mit weiteren Auslösern, eigenen Variablen oder Auslösern über die Event-Entität lassen sich nicht übernehmen. Sie bleiben unverändert eingeschaltet.
+
+## Tests
+
+```shell
+uv pip install pytest-homeassistant==2026.12.4
+pytest
+```
+
+Die Hue Bridge, Lampen und Rollos sind dafür unter `tests/nachbau` nachgestellt, Zigbee2MQTT in `tests/test_quellen.py`.

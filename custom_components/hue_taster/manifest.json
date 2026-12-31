@@ -1,0 +1,27 @@
+{
+  "domain": "hue_taster",
+  "name": "Hue Taster",
+  "after_dependencies": [
+    "automation",
+    "hue",
+    "mqtt"
+  ],
+  "codeowners": [
+    "@Kai71191"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "device_automation",
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/Kai71191/Hue-Taster-",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Kai71191/Hue-Taster-/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.1.0"
+}
