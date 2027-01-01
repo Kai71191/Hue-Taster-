@@ -83,6 +83,8 @@ Jede Taste kennt die Druckarten der Hue-Integration, auch wenn sie über Zigbee2
 | Gedrückt halten | immer wieder, solange gehalten wird, auf Wunsch mit eigenem Intervall |
 | Langes Loslassen | beim Loslassen nach langem Halten |
 
+Lampen und Rollos, die auf dem Taster schon vorkommen, sind bei einer neuen Funktion gleich ausgewählt. Liegen auf den Tasten verschiedene, stehen die anderen als Knöpfe unter der Auswahl.
+
 ### Eine Taste heller, eine dunkler
 
 Liegt auf der Taste schon „Heller“ oder „Dunkler“, auf **Gedrückt halten** tippen und **Stufenlos heller, solange gehalten** wählen. Kurz drücken ändert dann eine Stufe, halten dimmt durchgehend. Die Druckart nur anzutippen, belegt noch nichts.

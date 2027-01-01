@@ -64,6 +64,8 @@ async def _async_update_panel(hass: HomeAssistant, entry: TasterConfigEntry) -> 
             sidebar_title=NAME,
             sidebar_icon="mdi:light-switch",
             module_url=await _async_script_url(hass),
+            # Sonst rückt Home Assistant die Seite zusätzlich unter die Statusleiste
+            handle_safe_area=True,
         )
     elif shown and not wanted:
         frontend.async_remove_panel(hass, PANEL_URL)

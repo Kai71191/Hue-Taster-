@@ -427,16 +427,17 @@
     };
   };
 
-  const usedEntities = (key) => {
+  const entitiesIn = (value) => {
     const found = new Set();
     const walk = (value, name) => {
       if (Array.isArray(value)) value.forEach((item) => walk(item, name));
       else if (value && typeof value === "object") Object.entries(value).forEach(([k, item]) => walk(item, k));
       else if (name === "entity_id" && typeof value === "string" && /^[a-z_]+\.\w+$/.test(value)) found.add(value);
     };
-    walk(Object.values(key.events), "");
+    walk(value, "");
     return [...found];
   };
+  const usedEntities = (key) => entitiesIn(Object.values(key.events));
 
   /** Batteriestand für die Anzeige, null ohne Batteriesensor. */
   const batteryInfo = (hass, taster) => {
@@ -712,10 +713,10 @@
     dialog[open] { display: flex; flex-direction: column; }
     dialog::backdrop { background: rgba(0, 0, 0, .45); }
     @media (max-width: 600px) { dialog { width: 100vw; height: 100dvh; max-height: none; margin: 0; border-radius: 0; box-sizing: border-box;
-      padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); } }
+      padding-top: var(--safe-area-inset-top, env(safe-area-inset-top)); padding-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom)); } }
     header { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 20px; border-bottom: 1px solid var(--divider-color); }
     header div { flex: 1; min-width: 0; }
-    h1 { font-size: 19px; font-weight: 500; margin: 0; line-height: 1.3; }
+    h1 { outline: none; font-size: 19px; font-weight: 500; margin: 0; line-height: 1.3; }
     header small { color: var(--secondary-text-color); font-size: 13px; }
     main { flex: 1; overflow-y: auto; padding: 16px 20px 24px; overscroll-behavior: contain; }
     footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider-color); flex-wrap: wrap; }
@@ -766,6 +767,9 @@
     label.check { display: flex; align-items: flex-start; gap: 12px; padding: 9px 0; font-size: 14px; line-height: 1.35; cursor: pointer; }
     label.check input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--primary-color); }
     label.check small { display: block; color: var(--secondary-text-color); font-size: 13px; margin-top: 2px; }
+    .picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .picks:empty { display: none; }
+    .pick { min-height: 40px; padding: 0 14px; border-radius: 20px; box-shadow: inset 0 0 0 1px var(--divider-color); font-size: 13px; text-align: left; }
     .tools { display: flex; justify-content: flex-end; margin: 6px -8px -8px 0; }
     details { margin-top: 20px; border-top: 1px solid var(--divider-color); }
     summary { padding: 14px 0; cursor: pointer; font-weight: 500; font-size: 14px; }
@@ -810,7 +814,7 @@
       this._asking = false;
       this._draft = null;
       this._before = null;
-      this._title = h("h1");
+      this._title = h("h1", { tabIndex: -1, autofocus: true });
       this._subtitle = h("small");
       this._main = h("main");
       this._footer = h("footer");
@@ -1045,11 +1049,29 @@
     get _shortKind() {
       return ["short_release", "single_press"].find((kind) => this._types.includes(kind));
     }
-    /** Lampen, die auf dieser Taste schon vorkommen */
-    _keyLights() {
-      const run = Object.values(this._draft.events).flat().map((c) => c.run)
-        .find((r) => r?.entities.length && FUNCTIONS[r.fn].domains === LIGHT);
-      return run ? [...run.entities] : [];
+    /**
+     * Was auf diesem Taster schon geschaltet wird, als Vorschlag für neue Funktionen:
+     * zuerst diese Taste, dann die Auswahl, die auf den meisten anderen Tasten liegt.
+     */
+    _known(domains) {
+      const found = [];
+      const collect = (key, events, own) => {
+        for (const c of Object.values(events).flatMap((event) => event.cases)) {
+          const entities = entitiesIn(c.actions).filter((id) => domains.includes(id.split(".")[0]));
+          if (!entities.length) continue;
+          let hit = found.find((f) => same(f.entities, entities));
+          if (!hit) found.push((hit = { entities, own, keys: new Set() }));
+          if (!own) hit.keys.add(key);
+        }
+      };
+      const { key } = this._params;
+      collect(key, this._payload().events, true);
+      for (const other of this._taster.keys) if (other.key !== key) collect(other.key, other.events, false);
+      return found.sort((a, b) => b.own - a.own || b.keys.size - a.keys.size);
+    }
+    /** Lampen und Rollos sind auf einem Taster meist dieselben, Szenen und Skripte nicht. */
+    _suggest(domains) {
+      return domains === LIGHT || domains === COVER ? [...(this._known(domains)[0]?.entities || [])] : [];
     }
     /** Beim Halten wird stufenlos gedimmt, sonst je Druck eine Stufe. */
     _offered(current) {
@@ -1081,9 +1103,7 @@
     }
     _tiles() {
       const start = (fn) => {
-        const c = this._newCase(fn);
-        if (c.run && FUNCTIONS[fn].domains === LIGHT) c.run.entities = this._keyLights();
-        this._draft.events[this._kind] = [c];
+        this._draft.events[this._kind] = [this._newCase(fn)];
         if (isDim(fn)) this._draft.interval ||= DIM_INTERVAL;
         this._changed();
         this._keyRender();
@@ -1093,17 +1113,27 @@
       return h("div.tiles", {},
         this._holdTile(),
         Object.entries(PRESETS).filter(([id]) => id !== "one" || one).map(([id, p]) =>
-          h("button.tile.wide", { onclick: () => { this._preset = { id, lights: [], covers: [] }; this._keyRender(); } }, icon(p.icon), p.text)),
+          h("button.tile.wide", { onclick: () => { this._preset = { id, lights: this._suggest(LIGHT), covers: this._suggest(COVER) }; this._keyRender(); } }, icon(p.icon), p.text)),
         this._offered().map((id) => h("button.tile", { onclick: () => start(id) }, icon(FUNCTIONS[id].icon), FUNCTIONS[id].text)));
     }
     _newCase(fn, when = { when: "always", entities: [] }) {
       // Beim Halten kommen viele Schritte hintereinander, also kleinere
       const step = FUNCTIONS[fn].fields?.includes("step") && this._kind === "repeat" ? { step: 10 } : {};
-      return { conditions: [], actions: [], when, run: fn === "custom" ? null : { fn, entities: [], v: { together: true, ...step } } };
+      return { conditions: [], actions: [], when, run: fn === "custom" ? null : { fn, entities: this._suggest(FUNCTIONS[fn].domains), v: { together: true, ...step } } };
     }
     _entities(domains, value, onchange, label) {
-      return h("label.field", {}, label && h("span", {}, label),
-        this._selector({ entity: { multiple: true, filter: [{ domain: domains }] } }, value, (v) => onchange(list(v).filter(Boolean))));
+      const set = (entities) => { value = entities; onchange(entities); draw(); };
+      const picker = this._selector({ entity: { multiple: true, filter: [{ domain: domains }] } }, value, (v) => set(list(v).filter(Boolean)));
+      const pick = (text, entities) =>
+        h("button.pick", { onclick: () => { picker.value = [...entities]; set([...entities]); } }, text);
+      const picks = h("div.picks");
+      const others = this._known(domains);
+      const draw = () => picks.replaceChildren(
+        ...others.filter((o) => !same(o.entities, value)).slice(0, 4).map((o) =>
+          pick(`${targetName(this._hass, { entity_id: o.entities })} (${o.keys.size ? `Taste ${[...o.keys].join(", ")}` : "diese Taste"})`, o.entities)),
+        ...(value.length > 1 ? [pick("Auswahl leeren", [])] : []));
+      draw();
+      return h("div.field", {}, label && h("span", {}, label), picker, picks);
     }
     _presetForm() {
       const preset = PRESETS[this._preset.id];
@@ -1180,7 +1210,7 @@
           c.conditions = c.when ? buildConditions(c.when).filter((x) => x.entity_id.length) : c.conditions;
           c.when = null;
         } else {
-          const lights = c.run && FUNCTIONS[c.run.fn].domains === LIGHT ? c.run.entities : [];
+          const lights = c.run && FUNCTIONS[c.run.fn].domains === LIGHT ? c.run.entities : this._suggest(LIGHT);
           c.when = { when: value, entities: value === "always" ? [] : c.when?.entities.length ? c.when.entities : [...lights] };
         }
         redraw();
@@ -1192,7 +1222,7 @@
         } else {
           const keep = c.run && FUNCTIONS[c.run.fn].domains === FUNCTIONS[fn].domains;
           const fresh = this._newCase(fn).run;
-          c.run = keep ? { fn, entities: c.run.entities, v: { ...fresh.v, ...c.run.v } } : fresh;
+          c.run = keep ? { fn, entities: c.run.entities.length ? c.run.entities : fresh.entities, v: { ...fresh.v, ...c.run.v } } : fresh;
           if (isDim(fn)) this._draft.interval ||= DIM_INTERVAL;
         }
         redraw();
@@ -1748,12 +1778,14 @@
       this.shadowRoot.append(
         h("style", { textContent: `
           :host { display: block; min-height: 100vh; background: var(--primary-background-color); color: var(--primary-text-color); }
-          header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; height: var(--header-height, 56px); padding: 0 8px; padding-top: env(safe-area-inset-top);
+          header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; height: var(--header-height, 56px);
+            padding: var(--safe-area-inset-top, 0px) calc(8px + var(--safe-area-content-inset-right, 0px)) 0 calc(8px + var(--safe-area-content-inset-left, 0px));
             background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff); border-bottom: var(--app-header-border-bottom, none); }
           h1 { flex: 1; font-size: 20px; font-weight: 400; margin: 0 0 0 12px; }
           button { width: 48px; height: 48px; border: 0; background: none; color: inherit; cursor: pointer; border-radius: 50%; display: grid; place-items: center; }
           button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
-          main { max-width: 1200px; margin: 0 auto; padding: 16px 16px calc(32px + env(safe-area-inset-bottom)); }` }),
+          main { max-width: 1200px; margin: 0 auto; box-sizing: border-box;
+            padding: 16px calc(16px + var(--safe-area-content-inset-right, 0px)) calc(32px + var(--safe-area-inset-bottom, 0px)) calc(16px + var(--safe-area-content-inset-left, 0px)); }` }),
         h("header", {}, this._menu, h("h1", {}, "Hue Taster"), this._add),
         h("main", {}, this._board));
     }
