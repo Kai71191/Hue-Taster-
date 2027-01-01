@@ -659,6 +659,43 @@
 
   // ----------------------------------------------------------------- Dialog
 
+  // --------------------------------------------------- Auf Dashboards kopieren
+
+  const NEW_SECTION = "new";
+  /** Zuletzt benutztes Dashboard, damit der nächste Taster gleich dorthin kann. */
+  let lastDashboard = null;
+  /** Ansichten und Abschnitte, in die eine Karte passt. Automatisch erzeugte nehmen keine an. */
+  const placesOf = (config) =>
+    (config?.views || []).flatMap((view, index) => {
+      if (view.strategy || (view.type === "panel" && view.cards?.length)) return [];
+      const sections = view.type === "sections" && (view.sections || []).flatMap((section, i) => {
+        if (section.strategy) return [];
+        const heading = section.title || section.cards?.find((c) => c.type === "heading" && c.heading)?.heading;
+        return [{ id: String(i), name: heading || `Abschnitt ${i + 1}`, tasters: !!section.cards?.some((c) => c.type === `custom:${CARD}`) }];
+      });
+      return [{ id: String(index), name: view.title || view.path || `Ansicht ${index + 1}`, sections }];
+    });
+  /** Platz, der am besten zum Raum passt, sonst dort, wo schon Taster liegen. */
+  const suggestSection = (view, area) => {
+    if (!view?.sections) return null;
+    const hit = view.sections.find((s) => sameRoom(s.name, area)) || view.sections.find((s) => s.tasters);
+    return hit ? hit.id : NEW_SECTION;
+  };
+  const sameRoom = (name, area) => !!area && name.toLowerCase().includes(area.toLowerCase());
+  const suggestPlace = (places, area) => {
+    const view = places.find((v) => sameRoom(v.name, area))
+      || places.find((v) => v.sections && v.sections.some((s) => sameRoom(s.name, area)))
+      || places[0];
+    return view ? { view: view.id, section: suggestSection(view, area) } : null;
+  };
+  /** Karte in die Dashboard-Konfiguration einfügen. */
+  const placeCard = (config, { view, section }, card, heading) => {
+    const target = config.views[Number(view)];
+    if (section === null) (target.cards ??= []).push(card);
+    else if (section === NEW_SECTION) (target.sections ??= []).push({ type: "grid", cards: [{ type: "heading", heading }, card] });
+    else (target.sections[Number(section)].cards ??= []).push(card);
+  };
+
   /** Druckart, die zuletzt auf einer Taste gespeichert wurde: dort geht es beim nächsten Öffnen weiter. */
   const lastKind = new Map();
   const openDialog = (from, params) =>
@@ -1484,12 +1521,75 @@
       this._subtitle.textContent = this._taster.area || "";
       this._automations = null;
       this._removing = false;
+      this._copy = null;
       this._settingsRender();
       this._foot();
       await this._run(async () => {
-        this._automations = await this._call("automations", { taster: this._params.id });
+        const [automations, dashboards] = await Promise.all([
+          this._call("automations", { taster: this._params.id }),
+          this._hass.callWS({ type: "lovelace/dashboards/list" }),
+        ]);
+        this._automations = automations;
+        // In YAML gepflegte Dashboards kann Home Assistant nicht ändern
+        this._dashboards = dashboards.filter((d) => d.mode === "storage");
+        const last = this._dashboards.find((d) => d.url_path === lastDashboard);
+        if (last) await this._copyTo(last.url_path);
         this._settingsRender();
       });
+    }
+
+    // --- Auf ein Dashboard kopieren -------------------------------------------
+
+    async _dashboardConfig(url_path) {
+      try {
+        return await this._hass.callWS({ type: "lovelace/config", url_path, force: true });
+      } catch (err) {
+        if (err.code === "config_not_found") return null;
+        throw err;
+      }
+    }
+    async _copyTo(dashboard) {
+      const config = dashboard && (await this._dashboardConfig(dashboard));
+      const places = placesOf(config);
+      this._copy = dashboard ? { dashboard, places, ...suggestPlace(places, this._taster.area) } : null;
+    }
+    _copyNow() {
+      this._run(async () => {
+        const taster = this._taster;
+        const copy = this._copy;
+        const config = await this._dashboardConfig(copy.dashboard);
+        if (JSON.stringify(placesOf(config)) !== JSON.stringify(copy.places)) {
+          await this._copyTo(copy.dashboard);
+          this._settingsRender();
+          throw new Error("Das Dashboard wurde inzwischen geändert. Bitte den Platz nochmal prüfen.");
+        }
+        placeCard(config, copy, { type: `custom:${CARD}`, taster: [taster.id], frame: false }, taster.area || "Taster");
+        await this._hass.callWS({ type: "lovelace/config/save", url_path: copy.dashboard, config });
+        lastDashboard = copy.dashboard;
+        const view = copy.places.find((v) => v.id === copy.view);
+        const title = this._dashboards.find((d) => d.url_path === copy.dashboard).title;
+        this._copy = { ...copy, places: placesOf(config), done: true };
+        this._settingsRender();
+        this._status = { text: `Liegt jetzt auf „${title}“ in „${view.name}“` };
+      });
+    }
+    _copySection() {
+      const copy = this._copy;
+      const view = copy?.places.find((v) => v.id === copy.view);
+      const change = (values) => { this._copy = { ...copy, ...values, done: false }; this._status = null; this._foot(); this._settingsRender(); };
+      const options = [["", "Dashboard wählen …"], ...this._dashboards.map((d) => [d.url_path, d.title])];
+      return h("section", {}, h("h3", {}, "Auf ein Dashboard kopieren"),
+        h("p.help", { style: "margin-top:0" }, "Sieht dort genauso aus wie hier. Es bleibt derselbe Taster, Änderungen gelten überall."),
+        h("label.field", {}, h("span", {}, "Dashboard"),
+          this._choice(options, copy?.dashboard || "", (v) => this._run(async () => { await this._copyTo(v); this._settingsRender(); }), "Dashboard")),
+        copy && !copy.places.length && this._warn("Dieses Dashboard stellt Home Assistant selbst zusammen. Öffne es, tippe auf den Stift und übernimm die Kontrolle, dann geht es auch hier."),
+        view && h("label.field", {}, h("span", {}, "Ansicht"),
+          this._choice(copy.places.map((v) => [v.id, v.name]), copy.view, (id) =>
+            change({ view: id, section: suggestSection(copy.places.find((v) => v.id === id), this._taster.area) }), "Ansicht")),
+        view?.sections && h("label.field", {}, h("span", {}, "Abschnitt"),
+          this._choice([...view.sections.map((s) => [s.id, s.name]), [NEW_SECTION, `Neuer Abschnitt „${this._taster.area || "Taster"}“`]], copy.section, (section) => change({ section }), "Abschnitt")),
+        view && h("div.row", { style: "margin-top:14px;justify-content:flex-end" },
+          h("button.btn.tonal", { disabled: copy.done, onclick: () => this._copyNow() }, copy.done ? "Kopiert" : "Hierhin kopieren")));
     }
     _settingsRender() {
       const taster = this._taster;
@@ -1508,6 +1608,8 @@
           h("label.field", { style: "margin-top:14px" }, h("span", {}, "Wenn noch eine Aktion läuft"),
             this._choice(MODES, taster.mode, (mode) => this._run(async () => { await this._call("update", { taster: id, mode }); done("Gespeichert"); }), "Ablauf"))),
       ];
+
+      if (this._dashboards?.length) parts.push(this._copySection());
 
       parts.push(h("section", {}, h("h3", {}, "Quelle"),
         h("div.row", {},
@@ -1575,6 +1677,7 @@
       return {
         schema: [
           { name: "title", selector: { text: {} } },
+          { name: "frame", default: true, selector: { boolean: {} } },
           {
             name: "taster",
             selector: {
@@ -1586,7 +1689,7 @@
             },
           },
         ],
-        computeLabel: (field) => ({ title: "Überschrift", taster: "Taster" })[field.name],
+        computeLabel: (field) => ({ title: "Überschrift", frame: "Kartenrahmen", taster: "Taster" })[field.name],
         computeHelper: (field) => (field.name === "taster" ? "Ohne Auswahl werden alle angezeigt, nach Räumen sortiert." : undefined),
       };
     }
@@ -1601,11 +1704,13 @@
           h("style", { textContent: `
             :host { display: block; }
             ha-card { padding: 16px; height: 100%; box-sizing: border-box; }
+            :host(.plain) ha-card { padding: 0; background: none; border: 0; box-shadow: none; backdrop-filter: none; }
             .title { font-size: var(--ha-card-header-font-size, 20px); line-height: 1.3; margin: 0 4px 14px; }
             .title:empty { display: none; }` }),
           h("ha-card", {}, this._title, this._board));
       }
       this._title.textContent = config.title || "";
+      this.classList.toggle("plain", config.frame === false);
       this._board.only = config.taster || null;
       if (this._hass) {
         this._board.hass = this._hass;

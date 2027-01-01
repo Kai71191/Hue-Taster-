@@ -44,6 +44,21 @@ type: custom:hue-taster-card
 
 Ohne weitere Angaben zeigt sie alle Taster. Überschrift und Auswahl stellst du im Karteneditor ein.
 
+### Einen Taster auf ein anderes Dashboard kopieren
+
+Beim Taster auf das Zahnrad tippen, unter **Auf ein Dashboard kopieren** Dashboard, Ansicht und Abschnitt wählen, dann **Hierhin kopieren**. Passt eine Ansicht oder ein Abschnitt zum Raum des Tasters, ist er schon ausgewählt. Der Taster sieht dort genauso aus wie in der Übersicht. Es bleibt derselbe Taster: Änderungen gelten überall, und beim Drücken blinken alle Kopien. Zum Löschen die Karte im Dashboard entfernen, die Belegung bleibt.
+
+Dashboards, die in YAML gepflegt oder von Home Assistant automatisch erzeugt werden, lassen sich so nicht ändern. In YAML geht es mit dieser Karte, ohne `frame: false` bekommt sie einen Kartenrahmen:
+
+```yaml
+type: custom:hue-taster-card
+taster:
+  - 0123456789ab
+frame: false
+```
+
+### Batterie
+
 Unter dem Namen steht der Batteriestand, ab 20 % und darunter rot. Er kommt aus dem Batteriesensor des Geräts in Home Assistant. Hat das Gerät keinen, bleibt die Stelle leer.
 
 ## Farben beim Drücken
