@@ -83,6 +83,10 @@ Jede Taste kennt die Druckarten der Hue-Integration, auch wenn sie über Zigbee2
 | Gedrückt halten | immer wieder, solange gehalten wird, auf Wunsch mit eigenem Intervall |
 | Langes Loslassen | beim Loslassen nach langem Halten |
 
+Jeder Taster hat einen Bereich aus Home Assistant, zum Beispiel „Küche“. Du wählst ihn beim Hinzufügen oder später über das Zahnrad, sonst gilt der Bereich des Geräts. Auf einer leeren Taste stehen dann die Lampen und Steckdosen aus diesem Raum zum Antippen, und bei jeder Funktion die passenden Geräte. Unter **Vorschläge aus** kannst du für eine Taste auch einen anderen Raum nehmen. Am Gerät in Home Assistant ändert sich dabei nichts.
+
+Vorgeschlagen wird, was in Home Assistant diesem Bereich zugeordnet ist. Ausgeblendete Entitäten und Geräteeinstellungen wie eine Kindersicherung fehlen absichtlich.
+
 Lampen und Rollos, die auf dem Taster schon vorkommen, sind bei einer neuen Funktion gleich ausgewählt. Liegen auf den Tasten verschiedene, stehen die anderen als Knöpfe unter der Auswahl.
 
 ### Eine Taste heller, eine dunkler

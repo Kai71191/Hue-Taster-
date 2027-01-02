@@ -299,6 +299,10 @@
   // --------------------------------------------------------- Beschriftungen
 
   const PLURAL = { light: "Lampen", cover: "Rollos", switch: "Schalter", scene: "Szenen", script: "Skripte" };
+  const DOMAIN_ICON = {
+    light: "mdi:lightbulb-outline", cover: "mdi:window-shutter", switch: "mdi:power-socket-de", input_boolean: "mdi:toggle-switch-outline",
+    fan: "mdi:fan", media_player: "mdi:speaker", humidifier: "mdi:air-humidifier", scene: "mdi:palette", script: "mdi:script-text-play",
+  };
   const entityName = (hass, id) => hass.states[id]?.attributes.friendly_name || id;
 
   const targetName = (hass, target = {}) => {
@@ -438,6 +442,24 @@
     return [...found];
   };
   const usedEntities = (key) => entitiesIn(Object.values(key.events));
+
+  const byName = (a, b) => a.name.localeCompare(b.name, "de", { numeric: true });
+  /** Bereiche aus Home Assistant für eine Auswahl, mit eigenem Text für „keiner“ */
+  const areaOptions = (hass, none) =>
+    [["", none], ...Object.entries(hass.areas || {}).map(([id, a]) => ({ id, name: a.name })).sort(byName).map((a) => [a.id, a.name])];
+  const domainOf = (id) => id.split(".")[0];
+  /** Was man in einem Bereich schalten kann, Lampen zuerst. Einstellungen von Geräten und Ausgeblendetes zählen nicht. */
+  const areaEntities = (hass, area, domains) =>
+    !area ? [] : Object.values(hass.entities)
+      .filter((e) => domains.includes(e.entity_id.split(".")[0]) && !e.hidden && !e.entity_category &&
+        hass.states[e.entity_id] && (e.area_id || hass.devices[e.device_id]?.area_id) === area)
+      .map((e) => ({ id: e.entity_id, name: entityName(hass, e.entity_id) }))
+      .sort((a, b) => (domainOf(b.id) === "light") - (domainOf(a.id) === "light") || byName(a, b));
+  /** Gruppen enthalten Lampen, die es auch einzeln gibt */
+  const isGroup = (hass, id) => {
+    const a = hass.states[id].attributes;
+    return Boolean(a.is_hue_group || a.entity_id);
+  };
 
   /** Batteriestand für die Anzeige, null ohne Batteriesensor. */
   const batteryInfo = (hass, taster) => {
@@ -769,6 +791,16 @@
     label.check small { display: block; color: var(--secondary-text-color); font-size: 13px; margin-top: 2px; }
     .picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
     .picks:empty { display: none; }
+    .picks + ha-selector { display: block; margin-top: 12px; }
+    .pick { display: inline-flex; align-items: center; gap: 8px; }
+    .pick ha-icon { --mdc-icon-size: 18px; color: var(--secondary-text-color); }
+    .pick[aria-pressed="true"] { background: color-mix(in srgb, var(--primary-color) 16%, transparent); box-shadow: inset 0 0 0 1.5px var(--primary-color); }
+    .pick[aria-pressed="true"] ha-icon { color: var(--primary-color); }
+    .near { margin: 0 0 4px; }
+    .near > span { font-size: 13px; color: var(--secondary-text-color); white-space: nowrap; }
+    .near select { flex: 1; min-width: 0; }
+    .quick { margin: 0 0 18px; }
+    .quick .help { margin: 8px 0 0; }
     .pick { min-height: 40px; padding: 0 14px; border-radius: 20px; box-shadow: inset 0 0 0 1px var(--divider-color); font-size: 13px; text-align: left; }
     .tools { display: flex; justify-content: flex-end; margin: 6px -8px -8px 0; }
     details { margin-top: 20px; border-top: 1px solid var(--divider-color); }
@@ -946,6 +978,7 @@
       this._kind = filled.find((kind) => kind === lastKind.get(this._slot)) || filled[0] || this._types[0];
       this._preset = null;
       this._look = false;
+      this._area = this._taster.area_id || "";
       this._main.replaceChildren(h("p.help", {}, "Wird geladen …"));
       this._foot();
       try {
@@ -1013,7 +1046,7 @@
         }));
       }
       if (this._preset) parts.push(this._presetForm());
-      else if (!cases.length) parts.push(h("h3", {}, "Noch nicht belegt. Was soll passieren?"), this._tiles());
+      else if (!cases.length) parts.push(h("h3", {}, "Noch nicht belegt. Was soll passieren?"), this._quick(), this._tiles());
       else {
         if (this._kind === "repeat") parts.push(this._intervalField());
         cases.forEach((c, i) => parts.push(this._case(c, i, cases)));
@@ -1071,7 +1104,61 @@
     }
     /** Lampen und Rollos sind auf einem Taster meist dieselben, Szenen und Skripte nicht. */
     _suggest(domains) {
-      return domains === LIGHT || domains === COVER ? [...(this._known(domains)[0]?.entities || [])] : [];
+      if (domains !== LIGHT && domains !== COVER) return [];
+      const known = this._known(domains)[0]?.entities;
+      if (known) return [...known];
+      // Gibt es im Bereich nur eine, ist die Sache klar
+      const near = areaEntities(this._hass, this._area, domains);
+      return near.length === 1 ? [near[0].id] : [];
+    }
+    /** Aus welchem Bereich vorgeschlagen wird. Hat der Taster noch keinen, gilt die Wahl für alle seine Tasten. */
+    _areaField(text) {
+      const options = areaOptions(this._hass, "Bereich wählen …");
+      if (options.length === 1) return null;
+      const choose = (area) => {
+        this._area = area;
+        this._keyRender();
+        if (!area || this._taster.area_id) return;
+        this._run(async () => {
+          await this._call("update", { taster: this._params.id, area });
+          this._status = { text: `Bereich „${this._hass.areas[area].name}“ für diesen Taster gemerkt` };
+        });
+      };
+      return h("div.row.near", {}, h("span", {}, text), this._choice(options, this._area, choose, "Vorschläge aus Bereich"));
+    }
+    /** Knöpfe zum An- und Abwählen, lange Listen erst auf Wunsch ganz */
+    _near(items, limit, chosen, toggle) {
+      const box = h("div.picks");
+      let open = false;
+      const draw = () => {
+        const shown = open ? items : items.slice(0, limit);
+        box.replaceChildren(
+          ...shown.map((e) => h("button.pick", { "aria-pressed": String(chosen(e.id)), onclick: () => toggle(e.id) },
+            icon(chosen(e.id) ? "mdi:check" : this._hass.states[e.id].attributes.icon || DOMAIN_ICON[e.id.split(".")[0]] || "mdi:power"), e.name)),
+          ...(items.length > shown.length ? [h("button.pick", { onclick: () => { open = true; draw(); } }, `${items.length - shown.length} weitere …`)] : []));
+      };
+      draw();
+      return { box, draw };
+    }
+    /** Lampen und Steckdosen aus dem Bereich: antippen belegt die Taste gleich */
+    _quick() {
+      const field = this._areaField("Vorschläge aus");
+      if (!field) return null;
+      const hold = this._kind === "repeat";
+      const items = areaEntities(this._hass, this._area, hold ? LIGHT : [...LIGHT, ...SWITCH]);
+      const start = (id) => {
+        const light = id.startsWith("light.");
+        const c = this._newCase(light ? (hold ? "dim" : "light_toggle") : "switch_toggle");
+        c.run.entities = [id];
+        this._draft.events[this._kind] = [c];
+        if (hold) this._draft.interval ||= DIM_INTERVAL;
+        this._changed();
+        this._keyRender();
+      };
+      return h("div.quick", {}, field,
+        items.length > 0 && h("p.help", {}, hold ? "Antippen, und Halten dimmt die Lampe." : "Antippen, und die Taste schaltet es an und aus."),
+        items.length > 0 && this._near(items, 8, () => false, start).box,
+        this._area && !items.length && h("p.help", {}, "In diesem Bereich gibt es hier nichts Passendes."));
     }
     /** Beim Halten wird stufenlos gedimmt, sonst je Druck eine Stufe. */
     _offered(current) {
@@ -1121,19 +1208,36 @@
       const step = FUNCTIONS[fn].fields?.includes("step") && this._kind === "repeat" ? { step: 10 } : {};
       return { conditions: [], actions: [], when, run: fn === "custom" ? null : { fn, entities: this._suggest(FUNCTIONS[fn].domains), v: { together: true, ...step } } };
     }
-    _entities(domains, value, onchange, label) {
+    _entities(domains, value, onchange, label, near = true) {
       const set = (entities) => { value = entities; onchange(entities); draw(); };
       const picker = this._selector({ entity: { multiple: true, filter: [{ domain: domains }] } }, value, (v) => set(list(v).filter(Boolean)));
       const pick = (text, entities) =>
         h("button.pick", { onclick: () => { picker.value = [...entities]; set([...entities]); } }, text);
       const picks = h("div.picks");
-      const others = this._known(domains);
-      const draw = () => picks.replaceChildren(
+      const clear = h("div.picks");
+      const items = near ? areaEntities(this._hass, this._area, domains) : [];
+      // Einzelne Geräte aus dem Bereich haben schon einen eigenen Knopf
+      const others = this._known(domains).filter((o) => o.entities.length > 1 || !items.some((e) => e.id === o.entities[0]));
+      const single = items.filter((e) => !isGroup(this._hass, e.id)).map((e) => e.id);
+      const all = (domains === LIGHT || domains === COVER) && single.length > 1;
+      const toggle = (id) => {
+        const next = value.includes(id) ? value.filter((e) => e !== id) : [...value, id];
+        picker.value = next;
+        set(next);
+      };
+      const nearby = this._near(items, 8, (id) => value.includes(id), toggle);
+      const drawPicks = () => picks.replaceChildren(
         ...others.filter((o) => !same(o.entities, value)).slice(0, 4).map((o) =>
           pick(`${targetName(this._hass, { entity_id: o.entities })} (${o.keys.size ? `Taste ${[...o.keys].join(", ")}` : "diese Taste"})`, o.entities)),
-        ...(value.length > 1 ? [pick("Auswahl leeren", [])] : []));
+        ...(all && !same(single, value) ? [pick(`Alle ${single.length} ${PLURAL[domains[0]]} im Bereich`, single)] : []));
+      const draw = () => {
+        drawPicks();
+        nearby.draw();
+        clear.replaceChildren(...(value.length > 1 ? [pick("Auswahl leeren", [])] : []));
+      };
       draw();
-      return h("div.field", {}, label && h("span", {}, label), picker, picks);
+      return h("div.field", {}, label && h("span", {}, label),
+        near && this._areaField("Vorschläge aus"), picks, nearby.box, picker, clear);
     }
     _presetForm() {
       const preset = PRESETS[this._preset.id];
@@ -1233,7 +1337,7 @@
           this._choice(whenOptions, c.when ? c.when.when : "custom", setWhen, "Bedingung")),
         c.when && c.when.when !== "always" &&
           this._entities([...LIGHT, ...SWITCH, "binary_sensor", "group"], c.when.entities, (v) => { c.when.entities = v; change(); },
-            c.when.when === "on" ? "Mindestens eines davon ist an" : "Alle davon sind aus"),
+            c.when.when === "on" ? "Mindestens eines davon ist an" : "Alle davon sind aus", false),
         !c.when && h("div.editor", {}, this._selector({ condition: {} }, c.conditions, (v) => { c.conditions = list(v); change(); })),
         h("div.row.do", {}, h("b", {}, "Dann"),
           this._choice(Object.fromEntries(this._offered(c.run?.fn).map((id) => [id, FUNCTIONS[id].text])), c.run ? c.run.fn : "custom", setRun, "Funktion")),
@@ -1378,7 +1482,7 @@
       this._found = null;
       this._picked = new Map();
       this._results = null;
-      this._single = { name: "", entities: {}, from: "" };
+      this._single = { name: "", entities: {}, from: "", area: "" };
       this._main.replaceChildren(h("p.help", {}, "Suche Taster …"));
       this._foot();
       await this._run(async () => {
@@ -1435,7 +1539,7 @@
         // Gleicher Name: sehr wahrscheinlich derselbe Taster
         const twin = automations.length || replace ? "" :
           Object.entries(this._legacies()).find(([, text]) => text.startsWith(`${device.device_name} (`))?.[0] || "";
-        this._picked.set(key(device), { source: device.source, automations: new Set(automations), from: twin });
+        this._picked.set(key(device), { source: device.source, automations: new Set(automations), from: twin, area: "" });
       };
       const redraw = () => { this._addRender(); this._foot(); };
 
@@ -1456,7 +1560,9 @@
         const legacy = picked && !device.automations.some((a) => !a.reason && a.on) && this._legacyField(picked.from, (v) => { picked.from = v; });
         return h("div.device", {},
           h("label.check", {}, box, h("span", {}, device.device_name || "Taster", h("small", {}, device.area || "Ohne Bereich"))),
-          lines, legacy && h("div", { style: "margin:0 0 12px 32px" }, legacy));
+          lines, legacy && h("div", { style: "margin:0 0 12px 32px" }, legacy),
+          picked && !replace && h("div", { style: "margin:0 0 12px 32px" },
+            this._areaSelect(picked.area, device.area, (area) => { picked.area = area; })));
       });
       const all = devices.every((d) => this._picked.has(key(d)));
       const everything = h("input", { type: "checkbox", checked: all, onchange: () => { devices.forEach((d) => pick(d, everything.checked)); redraw(); } });
@@ -1467,6 +1573,12 @@
         !replace && devices.length > 1 && h("div.device", {}, h("label.check", {}, everything, h("span", {}, "Alle auswählen"))),
         ...rows,
       ].filter(Boolean);
+    }
+    /** Bereich des Tasters, leer heißt: wie das Gerät in Home Assistant */
+    _areaSelect(value, device, onchange) {
+      const options = areaOptions(this._hass, device ? `Wie das Gerät (${device})` : "Kein Bereich");
+      return options.length > 1 && h("label.field", {}, h("span", {}, "Bereich, daraus kommen die Vorschläge"),
+        this._choice(options, value || "", onchange, "Bereich"));
     }
     _singleForm() {
       if (!customElements.get("ha-selector")) return [h("p.help", {}, "Wird geladen …")];
@@ -1487,6 +1599,7 @@
           h("label.field", {}, h("span", {}, `Taste ${key}`),
             this._selector({ entity: { filter: [{ domain: "event" }] } }, entities[key], (v) => chosen(key, v)))),
         !this._params.replace && h("label.field", {}, h("span", {}, "Name, leer für den Namen des Geräts"), name),
+        !this._params.replace && this._areaSelect(this._single.area, null, (area) => { this._single.area = area; }),
         this._legacyField(this._single.from, (v) => { this._single.from = v; }),
       ].filter(Boolean);
     }
@@ -1503,9 +1616,9 @@
     }
     _choices() {
       if (this._source !== "entities") return [...this._picked.values()];
-      const { entities, name, from } = this._single;
+      const { entities, name, from, area } = this._single;
       if (!Object.values(entities).some(Boolean)) return [];
-      return [{ source: { kind: "entities", entities }, name, from, automations: new Set() }];
+      return [{ source: { kind: "entities", entities }, name, from, area, automations: new Set() }];
     }
     _addButtons() {
       if (this._results) return [h("span.grow"), h("button.btn.filled", { onclick: () => this._finish() }, "Fertig")];
@@ -1526,13 +1639,13 @@
         }
         const items = [];
         const failed = [];
-        for (const { source, name, automations, from } of choices) {
+        for (const { source, name, automations, from, area } of choices) {
           const [type, id] = [from?.slice(0, 1), from?.slice(2)];
           if (type === "t") {
             // Der bisherige Taster zieht samt Belegung auf das neue Gerät um
-            await this._call("update", { taster: id, source });
+            await this._call("update", { taster: id, source, ...(area ? { area } : {}) });
           } else {
-            items.push({ source, automations: [...automations, ...(type === "a" ? [id] : [])], ...(name ? { name } : {}) });
+            items.push({ source, automations: [...automations, ...(type === "a" ? [id] : [])], ...(name ? { name } : {}), ...(area ? { area } : {}) });
           }
         }
         if (items.length) failed.push(...(await this._call("add", { items })).filter((r) => r.error));
@@ -1635,6 +1748,12 @@
       const parts = [
         h("section", {},
           h("label.field", {}, h("span", {}, "Name, leer für den Namen des Geräts"), name),
+          this._areaSelect(taster.own_area, taster.device_area, (area) => this._run(async () => {
+            await this._call("update", { taster: id, area: area || null });
+            this._subtitle.textContent = this._taster.area || "";
+            this._settingsRender();
+            done("Bereich gespeichert");
+          })),
           h("label.field", { style: "margin-top:14px" }, h("span", {}, "Wenn noch eine Aktion läuft"),
             this._choice(MODES, taster.mode, (mode) => this._run(async () => { await this._call("update", { taster: id, mode }); done("Gespeichert"); }), "Ablauf"))),
       ];

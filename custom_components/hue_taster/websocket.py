@@ -57,6 +57,7 @@ SOURCE = vol.Any(
     ),
 )
 TEXT = vol.Any(None, vol.All(str, vol.Length(max=60)))
+AREA = vol.Any(None, str)
 
 
 @callback
@@ -142,6 +143,7 @@ async def ws_automations(
             {
                 vol.Required("source"): SOURCE,
                 vol.Optional("name", default=None): TEXT,
+                vol.Optional("area", default=None): AREA,
                 vol.Optional("automations", default=[]): [str],
             }
         ]
@@ -182,6 +184,7 @@ async def ws_remove(
     {
         vol.Required("taster"): str,
         vol.Optional("name"): TEXT,
+        vol.Optional("area"): AREA,
         vol.Optional("mode"): vol.In(MODES),
         vol.Optional("source"): SOURCE,
     },
@@ -189,8 +192,8 @@ async def ws_remove(
 async def ws_update(
     hass: HomeAssistant, manager: TasterManager, connection: ActiveConnection, msg: Message
 ) -> None:
-    """Name, Ablauf oder Quelle ändern."""
-    changes = {k: msg[k] for k in ("name", "mode", "source") if k in msg}
+    """Name, Bereich, Ablauf oder Quelle ändern."""
+    changes = {k: msg[k] for k in ("name", "area", "mode", "source") if k in msg}
     if "name" in changes:
         changes["name"] = (changes["name"] or "").strip() or None
     await manager.async_update(msg["taster"], changes)

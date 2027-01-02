@@ -142,6 +142,7 @@ def async_describe(hass: HomeAssistant, source: Source) -> dict[str, Any]:
     return {
         "device_name": (device.name_by_user or device.name) if device else None,
         "area": area.name if area else None,
+        "area_id": area.id if area else None,
         "model": device.model if device else None,
         "missing": missing,
     }

@@ -20,6 +20,10 @@ from homeassistant.helpers import (
     config_validation as cv,
     entity_registry as er,
 )
+from homeassistant.helpers.area_registry import (
+    EVENT_AREA_REGISTRY_UPDATED,
+    async_get as async_get_areas,
+)
 from homeassistant.helpers.device_registry import EVENT_DEVICE_REGISTRY_UPDATED
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
@@ -238,6 +242,11 @@ class TasterManager:
         self.entry.async_on_unload(
             self.hass.bus.async_listen(
                 EVENT_ENTITY_REGISTRY_UPDATED, self._async_entity_updated
+            )
+        )
+        self.entry.async_on_unload(
+            self.hass.bus.async_listen(
+                EVENT_AREA_REGISTRY_UPDATED, self._async_areas_updated
             )
         )
         for taster in self.tasters.values():
@@ -788,6 +797,11 @@ class TasterManager:
             self.async_push_state()
 
     @callback
+    def _async_areas_updated(self, event: Event) -> None:
+        """Umbenannte und gelöschte Bereiche sofort anzeigen."""
+        self.async_push_state()
+
+    @callback
     def _async_entity_updated(self, event: Event) -> None:
         """Neuen und umbenannten Batteriesensoren und Event-Entitäten folgen."""
         if (
@@ -820,6 +834,11 @@ class TasterManager:
             info = async_describe(self.hass, taster.source)
             if taster.source.get("ieee") in self.z2m.devices:
                 info["missing"] = False
+            # Hier gewählter Bereich geht vor dem des Geräts
+            own_area = async_get_areas(self.hass).async_get_area(config.get("area") or "")
+            info["device_area"] = info["area"]
+            if own_area:
+                info |= {"area": own_area.name, "area_id": own_area.id}
             entities = async_key_entities(self.hass, taster.source, config["layout"])
             numbers = sorted({*config["layout"], *config["keys"]}, key=int)
             tasters.append(
@@ -829,6 +848,7 @@ class TasterManager:
                     "source": taster.source["kind"],
                     "name": self.name(taster),
                     "own_name": config["name"],
+                    "own_area": own_area.id if own_area else None,
                     "mode": config["mode"],
                     "imported": config["imported"],
                     "last": taster.last,
@@ -874,6 +894,7 @@ class TasterManager:
                     "id": uuid.uuid4().hex[:12],
                     "source": source,
                     "name": item.get("name"),
+                    "area": item.get("area"),
                     "mode": MODE_RESTART,
                     "layout": layout,
                     "keys": {},
@@ -1004,7 +1025,7 @@ class TasterManager:
             )
 
     async def async_update(self, taster_id: str, changes: dict[str, Any]) -> None:
-        """Name, Ablauf oder Quelle ändern. Die Belegung bleibt erhalten."""
+        """Name, Bereich, Ablauf oder Quelle ändern. Die Belegung bleibt erhalten."""
         taster = self.get(taster_id)
         if source := changes.pop("source", None):
             source, layout = await self._async_resolve(source, taster)
